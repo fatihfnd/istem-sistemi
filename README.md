@@ -344,25 +344,28 @@ Uygulama kapalıyken de yeni istekler telefona/bilgisayara sistem bildirimi olar
 - **Yönetim > Kullanıcılar:** aboneliği olanların yanında 🔔 (cihaz sayısı ipucunda) ve "Bildirim aboneliği: N / M aktif kullanıcı" özeti (`push_abone_kullanicilar()`, yalnız yönetici).
 - `push-gonder` her duyuru gönderiminde `[push-gonder] duyuru <id> <olay> gonderilen=… silinen=…` loglar (Edge Function logları).
 
-## 1y) Hizmet dışı testler ve adet (`hizmet_disi_adet_sema.sql`)
+## 1y) Hizmet dışı testler ve adet (`hizmet_disi_adet_sema.sql` — 2026-12-01 uygulandı)
 - `test_katalog.hizmet_disi` (faturalanmaz) ve `test_katalog.adet_sorulur`; katalog formunda "Hizmet/faturalama dışı" ve "Adet sorulur" kutuları (değişiklikler `test_katalog_log`'a yazılır), listede "Hizmet dışı" / "Adet" rozetleri.
 - **Polilizinli boş kesit** (Yeni Kesit grubu; eş adlar: Lizinli boş kesit, Poli-L-lizinli lam, Boş lam) hizmet dışı + adet sorulur olarak eklenir; benzer bir test zaten varsa eklenmez, çıktıda gösterilir. Yeni test duyurusu / bildirimi normal akışla gider.
 - `istem_kalemleri.adet` (1–20, varsayılan 1). İstek Ver'de adet sorulan testin çipinde küçük "×" kutusu; listelerde, detayda, blok panelinde, çıktılarda ve Excel'de 1'den büyükse "×5". Tekrar kalemi kaynağın adedini alır. Düzeltme ekranında adet değiştirilmez.
 - **Hizmetler:** hizmet dışı kalemler görünmez ve sayılmaz; yalnız hizmet dışı kalemli istem hiç listelenmez; karışık istemde yalnız faturalananlar özetlenir.
 - **İstatistikler:** kalem sayısı değişmez; ayrıca "Lam" kartı (adetler toplamı).
 
-## 1z) Hizmetler: "Girilemedi" (`fatura_girilemedi_sema.sql`, `daily-backup` yeniden deploy)
+## 1z) Hizmetler: "Girilemedi" (`fatura_girilemedi_sema.sql`, `daily-backup` yeniden deploy — 2026-12-01 uygulandı)
 - `istemler.fatura_durumu` (`bekliyor` / `girildi` / `girilemedi`; mevcutlar `fatura_girildi`'den dolduruldu) ve `fatura_girilemedi_sebep`. `fatura_girildi` tetikleyiciyle eşit tutulur (eski istemciler çalışmaya devam eder).
 - "Gir"in yanında **Girilemedi**: sebep "Süresi geçti" (varsayılan) ya da "Diğer" (kısa açıklama zorunlu). Kim / ne zaman `fatura_gecmisi`'nde. Toplu: "Girilemedi olarak işaretle".
 - Ayrı **Girilemedi** sekmesi (sayılı): sebep, işaretleyen, tarih, **Geri al** (işaretleyen ya da yönetici; veritabanında denetlenir). Girilmiş bir istem doğrudan "girilemedi" yapılamaz.
 - Yetki "Gir" ile aynı (Hizmetler sayfası erişimi). İstatistikler: "Fatura girilemedi" sayısı ve oranı (`istatistik_fatura`). Hizmetler Excel'i ve günlük yedek: "Fatura Durumu" (Bekliyor / Girildi / Girilemedi) + "Girilemedi Sebebi".
 
-## 1aa) Performans 2: kuyruk yükü (`performans2_sema.sql`)
+## 1aa) Performans 2: kuyruk yükü (`performans2_sema.sql` — 2026-12-01 uygulandı)
 - `kuyruk_getir` seçimi doğrudan tablolardan yapar, ağır sütunlar (son not, yazdırmalar, düzeltmeler) yalnız seçilen satırlar için görünümden tek okumayla hesaplanır. Varsayılan kuyruk: açık işler + son N gün tamamlanan (limitli) + son 7 günde kesilen + **yalnız kişinin kendi** (istemi giren / adına istenen) son `teslim_kayit_yok_gun` gündeki teslim bekleyenleri. Yeni istemci kompakt biçimi kullanır (`p_bicim = 2`; istem bilgisi istem başına bir kez); eski istemciler eski biçimi alır. `istem_ozellikler()` yeni imzayı tanır.
 - **Teslim alınacaklar:** sayılar hafif `teslim_sayilari()`'ndan; 7+ günlük teslimsizler kuyruğa gelmez, panelde "7+ gün" kutusu ya da "Teslim kaydı yok" alt sekmesi açılınca `teslim_listesi()` ile sayfa sayfa yüklenir.
 - **Hizmetler** sunucuda özetlenir (`hizmetler_getir`): girilmemişler + son 7 günde girilmiş / girilemedi; daha eskiler "Daha eskileri yükle" ile. Sekme sayıları sunucudan.
-- Yerel ölçüm (sentetik 6.200 kalem): kuyruk 409 → 39 ms, 5.480 → 560 satır, 4.338 → 365 KB; Hizmetler 3.431 → 95 KB.
-- Ardından `realtime_yayin_kaldir_sema.sql` (bkz. 1s); yedek kipte (tablo dinleme) olay gelmez, İş Kuyruğu görünürken 5 dk'da bir ve sekmeye dönünce tam senkronlanır — Yönetim > Sistem'de belirtilir.
+- Yerel ölçüm (sentetik 6.200 kalem, büyük teslim birikimi): kuyruk 409 → 39 ms, 5.480 → 560 satır, 4.338 → 365 KB; Hizmetler 3.431 → 95 KB.
+- **Canlı ölçüm (2026-12-01, uygulama sonrası, 5 tekrar medyanı):** kuyruk_getir 70 ms / 952 satır / 647 KB → 86 ms (eski biçim) · 83 ms / 952 satır / **499 KB** (yeni biçim); Hizmetler 149 ms / 1.589 istem / **4.362 KB** (eski tablo okumaları) → **38 ms / 565 istem / 328 KB**; teslim_sayilari 1,1 ms. Canlıda teslim birikimi o gün sıfırlandığından satır sayısı zaten düşüktü (952'nin 752'si açık iş); kuyrukta kazanç JSON boyutunda, süre ~15 ms arttı.
+- **Olası sonraki adım (yapılmadı):** kuyruk süresini belirleyen, seçim değil görünümdeki satır başı ağır sütunlar. Canlı EXPLAIN (952 satır): seçim **1,7 ms**, ağır sütunlar (son not / not sayısı, yazdırmalar, düzeltmeler, eski patoloji no) **~36 ms**, sıralama + JSON **~15 ms**, plan **~7 ms**. Bu sütunları listeden çıkarıp detay açılınca (ya da yalnız görünen satırlar için) yüklemek < 50 ms hedefine götürür.
+- Geri alma: `performans2_geri_al_sema.sql` (eski 6 parametreli `kuyruk_getir`'e döner, yeni dört fonksiyonu kaldırır; yeni istemci eski yollara düşer).
+- Ardından `realtime_yayin_kaldir_sema.sql` uygulandı (bkz. 1s; 2026-12-01, `realtime.subscription` = 0 doğrulanarak). Yedek kipte (tablo dinleme) olay gelmez, İş Kuyruğu görünürken 5 dk'da bir ve sekmeye dönünce tam senkronlanır — Yönetim > Sistem'de belirtilir. Geri alma: `realtime_yayin_geri_al_sema.sql`.
 
 ## 2) Yerel önizleme
 `app/` klasörünü herhangi bir statik sunucuyla açın (dosya:// ile açmayın, service worker ve modül gibi bazı özellikler çalışmaz):
