@@ -135,7 +135,9 @@
   // istem_ozellikler(): hangi parçalar kurulu ({ getir, canli_yayin, ... }).
   // Oturumda bir kez okunur; fonksiyon yoksa {} (eski sorgular, tablo dinleme).
   let ozellik = null, ozellikIstegi = null;
-  let katalogV3Durum = null;  // katalog_stok_kromojen_sema.sql kurulu mu (oturumda bir kez)
+  let katalogV3Durum = null;
+  let bicim2 = null;        // kuyruk_getir kompakt biçimi (performans2_sema.sql) destekleniyor mu
+  let hizmetlerRpc = null;  // hizmetler_getir var mı  // katalog_stok_kromojen_sema.sql kurulu mu (oturumda bir kez)
   async function ozellikYokla() {
     if (ozellik) return ozellik;
     if (!ozellikIstegi) {
@@ -195,7 +197,13 @@
   // kuyruk_getir yanıtı (sütun adları bir kez + satır dizileri) → satır nesneleri.
   async function getirCoz(veri) {
     const k = (veri && veri.k) || [];
-    const liste = ((veri && veri.s) || []).map((a) => { const r = {}; k.forEach((c, i) => { r[c] = a[i]; }); return r; });
+    let liste = ((veri && veri.s) || []).map((a) => { const r = {}; k.forEach((c, i) => { r[c] = a[i]; }); return r; });
+    // Biçim 2 (performans2_sema.sql): istem bilgileri istem başına bir kez ('ik' / 'i').
+    if (veri && veri.v === 2 && Array.isArray(veri.ik)) {
+      const istem = new Map();
+      (veri.i || []).forEach((a) => { const o = {}; veri.ik.forEach((c, i) => { o[c] = a[i]; }); istem.set(o.istem_id, o); });
+      liste = liste.map((r) => Object.assign(r, istem.get(r.istem_id) || {}));
+    }
     if (bilinmeyenKisiVar(liste) && Date.now() - kisiZamani > 30000) await kisileriYukle(true).catch(() => {});
     liste.forEach(adlariTamamla);
     return liste;
@@ -204,7 +212,12 @@
     const oz = await ozellikYokla();
     if (!oz.getir) return null;
     if (!kisiler) await kisileriYukle().catch(() => {});
-    const { data, error } = await client.rpc("kuyruk_getir", args);
+    // Kompakt biçim destekleniyorsa (p_bicim); eski veritabanında parametre yok.
+    let { data, error } = bicim2 !== false ? await client.rpc("kuyruk_getir", { ...args, p_bicim: 2 }) : { data: null, error: { code: "PGRST202" } };
+    if (error && fonksiyonYok(error) && bicim2 !== false) {
+      bicim2 = false;
+      ({ data, error } = await client.rpc("kuyruk_getir", args));
+    } else if (!error) bicim2 = true;
     if (error) {
       if (fonksiyonYok(error)) { oz.getir = false; return null; }
       throw error;
@@ -557,8 +570,12 @@
       const kolonYok = (e) => e && (e.code === "42703" || /column .* does not exist/i.test(String(e.message || "")));
       const STOK_KOL = "id,grup,ad,klon,kontrol,aciklama,es_adlar,aktif,sira,birlesti_id,stok,stok_yok_baslangic,stok_aciklama,stok_duyuru_id";
       try {
-        try { liste = await oku(STOK_KOL + ",created_at"); }
-        catch (eT) { if (!kolonYok(eT)) throw eT; liste = await oku(STOK_KOL); }
+        try { liste = await oku(STOK_KOL + ",created_at,hizmet_disi,adet_sorulur"); }
+        catch (eH) {
+          if (!kolonYok(eH)) throw eH;
+          try { liste = await oku(STOK_KOL + ",created_at"); }
+          catch (eT) { if (!kolonYok(eT)) throw eT; liste = await oku(STOK_KOL); }
+        }
       }
       catch (e0) {
         if (!kolonYok(e0)) throw e0;
@@ -577,9 +594,11 @@
       return liste;
     },
     // Ekle (id yok) / düzenle. Tekrar kontrolü veritabanında (23505: "Bu test zaten var: X").
-    async katalogKaydet({ id, grup, ad, klon, kontrol, aciklama, es_adlar, sira, aktif, grupDegistir }) {
+    async katalogKaydet({ id, grup, ad, klon, kontrol, aciklama, es_adlar, sira, aktif, grupDegistir, hizmet_disi, adet_sorulur }) {
       const v = { ad, klon: klon || null, kontrol: kontrol || null, aciklama: aciklama || null, es_adlar: es_adlar || [] };
       if (aktif !== undefined) v.aktif = aktif;
+      if (hizmet_disi !== undefined) v.hizmet_disi = Boolean(hizmet_disi);   // hizmet_disi_adet_sema.sql
+      if (adet_sorulur !== undefined) v.adet_sorulur = Boolean(adet_sorulur);
       if (id && grupDegistir && grup) v.grup = grup;  // grup değişimi: kalemler veritabanında taşınır
       if (sira !== undefined && sira !== null && sira !== "") v.sira = Number(sira) || 0;
       if (id) {
@@ -1111,6 +1130,59 @@
     // referans veriyor — PostgREST nested embed bu durumda belirsiz olur,
     // bu yüzden isimler burada client-side çözülüyor (getKullaniciMap ile).
     // Sayfa sayfa okunur (PostgREST 1000 satır sınırı — bkz. listQueue).
+    // performans2_sema.sql: Hizmetler sunucuda özetlenir (hizmet dışı kalemler
+    // hariç). Varsayılan: girilmemişler + son p_gun günde girilmiş / girilemedi.
+    // Dönen dizi: .sayilar (sunucu sayıları), .daha (daha eskisi var), .sinir.
+    // Fonksiyon yoksa null (eski yola düşülür).
+    async hizmetlerGetir({ gun = 7, once = null, limit = 300 } = {}) {
+      if (hizmetlerRpc === false) return null;
+      const { data, error } = await client.rpc("hizmetler_getir", { p_gun: gun, p_once: once, p_limit: limit });
+      if (error) { if (fonksiyonYok(error)) { hizmetlerRpc = false; return null; } throw error; }
+      hizmetlerRpc = true;
+      const kullaniciMap = await this.getKullaniciMap();
+      const ad = (id) => (id ? kullaniciMap[id]?.ad || "—" : null);
+      const kisa = (id) => (id ? kullaniciMap[id]?.kisaltma || null : null);
+      const grupSira = Object.fromEntries(["ihc", "hk", "mol", "kesit", "hucre", "yayma", "diger"].map((g, i) => [g, i]));
+      const k = data.k || [];
+      const liste = (data.s || []).map((a) => {
+        const x = {}; k.forEach((c, i) => { x[c] = a[i]; });
+        const kimli = (o) => (o ? { ...o, kim: ad(o.kim_id) } : null);
+        return {
+          istem_id: x.istem_id,
+          kalem_idler: x.kalem_idler || [],
+          yazdirilmamis: Boolean(x.yazdirilmamis),
+          cikti_eski: x.cikti_eski || null,
+          duzeltme_sonrasi: kimli(x.duzeltme_sonrasi),
+          eski_patoloji_nolar: x.eski_patoloji_nolar || [],
+          pat_duzeltme: kimli(x.pat_duzeltme),
+          yazdirma: x.yazdirma ? { zaman: x.yazdirma.zaman, kim: ad(x.yazdirma.kim_id), kisaltma: kisa(x.yazdirma.kim_id) } : null,
+          fatura_giren_id: x.fatura_giren_id || null,
+          son_geri_alma: kimli(x.son_geri_alma),
+          tekrar: Boolean(x.tekrar),
+          toplu_id: x.toplu_id || null,
+          toplu_sira: x.toplu_sira || null,
+          patoloji_no: x.patoloji_no,
+          kons_no: x.kons_no || null,
+          isteyen_adi: ad(x.istem_yapan_id) || "—",
+          isteyen_kisaltma: kisa(x.istem_yapan_id),
+          uzman_adi: x.uzman_id ? ad(x.uzman_id) : "—",
+          uzman_kisaltma: kisa(x.uzman_id),
+          created_at: x.created_at,
+          ozet: Object.entries(x.ozet || {}).sort((p, q) => (grupSira[p[0]] ?? 99) - (grupSira[q[0]] ?? 99)).map(([grup, count]) => ({ grup, count })),
+          fatura_durumu: x.fatura_durumu,
+          fatura_girildi: x.fatura_durumu === "girildi",
+          fatura_giren_adi: x.fatura_giren_id ? ad(x.fatura_giren_id) : null,
+          fatura_zamani: x.fatura_zamani,
+          girilemedi: x.girilemedi ? { ...x.girilemedi, kim: ad(x.girilemedi.kim_id) } : null,
+          islem_zamani: x.islem_zamani || null,
+        };
+      });
+      liste.sayilar = data.sayilar || null;
+      liste.daha = Boolean(data.daha);
+      liste.sinir = data.sinir || null;
+      return liste;
+    },
+
     async getHizmetler() {
       // Kalemlerin "hizmetler" yazdırma kayıtları da (arsiv_yazdirma_sema.sql);
       // şema henüz yoksa (ilişki bulunamadı) eski sorguya düşülür.
@@ -1298,6 +1370,19 @@
         .eq("fatura_girildi", true));
     },
 
+    // "Girilemedi" (fatura_girilemedi_sema.sql): yalnız bekleyenler; sebep
+    // boşsa veritabanı "Süresi geçti" yazar. Kim / ne zaman fatura_gecmisi'nde.
+    async faturaGirilemedi(istemIdler, sebep) {
+      return parcaParcaGuncelle(istemIdler, (q) => q
+        .update({ fatura_durumu: "girilemedi", fatura_girilemedi_sebep: sebep || null })
+        .eq("fatura_durumu", "bekliyor"));
+    },
+    // Geri al: tekrar bekleyene (işaretleyen / yönetici — veritabanında denetlenir).
+    async faturaGirilemediGeriAl(istemIdler) {
+      return parcaParcaGuncelle(istemIdler, (q) => q
+        .update({ fatura_durumu: "bekliyor" })
+        .eq("fatura_durumu", "girilemedi"));
+    },
     async markFaturaGirildi(istemId, kullaniciId) {
       const { error } = await client
         .from("istemler")
@@ -1521,6 +1606,32 @@
       };
     },
 
+    // Oturumdaki kişinin teslim bekleyen sayıları {yeni, eski, gec} — fonksiyon yoksa null.
+    async teslimSayilari() {
+      const { data, error } = await client.rpc("teslim_sayilari");
+      if (error) { if (fonksiyonYok(error)) return null; throw error; }
+      return data;
+    },
+    // 7+ günlük (ya da tur) teslim bekleyenler: kimlikler sayfa sayfa, ayrıntı
+    // kuyruk_getir(p_kalem_ids) ile. En fazla `enFazla` satır.
+    async teslimListesiGetir(tur = "eski", enFazla = 1000) {
+      const ids = [];
+      let toplam = 0;
+      for (let ofs = 0; ofs < enFazla; ofs += 500) {
+        const { data, error } = await client.rpc("teslim_listesi", { p_tur: tur, p_limit: Math.min(500, enFazla - ofs), p_offset: ofs });
+        if (error) { if (fonksiyonYok(error)) return null; throw error; }
+        toplam = data.toplam || 0;
+        ids.push(...(data.ids || []));
+        if (ids.length >= toplam || !(data.ids || []).length) break;
+      }
+      const satirlar = [];
+      for (let i = 0; i < ids.length; i += 300) {
+        const l = await getir({ p_kalem_ids: ids.slice(i, i + 300), p_tamamlanan_gun: 0, p_limit: 0 });
+        if (l) satirlar.push(...l);
+      }
+      satirlar.toplam = toplam;
+      return satirlar;
+    },
     // "N daha eski" bilgisi için: pencere dışında kalan (yüklenmeyen)
     // Tamamlandı sayısı — teslim bekleyenler gizlenmediği için sayılmaz.
     async gizliEskiSayisi(tamamlananGun) {
@@ -1705,6 +1816,7 @@
       // NULL gider (varsayılan değil) → sütun NOT NULL. Hiç kırmızı yoksa
       // alan gönderilmez (SQL öncesi veritabanında sütun yok).
       const kromVar = testler.some((t) => t.kromojen === "kirmizi");
+      const adetVar = testler.some((t) => Number(t.adet) > 1);  // adet sütunu yalnız gerektiğinde (aynı NULL sorunu)
       bloklar.forEach((blok_no) => {
         testler.forEach((t) => {
           kalemler.push({
@@ -1714,6 +1826,7 @@
             ozel_test: t.ozel_test || null,
             grup: t.grup,
             ...(kromVar ? { kromojen: t.kromojen === "kirmizi" ? "kirmizi" : "dab" } : {}),
+            ...(adetVar ? { adet: Math.min(20, Math.max(1, Number(t.adet) || 1)) } : {}),
           });
         });
       });
@@ -1943,6 +2056,11 @@
     // çağrıda, sunucuda toplanmış. Fonksiyon yoksa null (sayfa eski görünüme düşer).
     async istatistikV2(bas, bit, periyot) {
       const { data, error } = await client.rpc("istatistik_v2", { p_bas: bas, p_bit: bit, p_periyot: periyot });
+      if (error) { if (fonksiyonYok(error)) return null; throw error; }
+      return data;
+    },
+    async istatistikFatura(bas, bit) {
+      const { data, error } = await client.rpc("istatistik_fatura", { p_bas: bas, p_bit: bit });
       if (error) { if (fonksiyonYok(error)) return null; throw error; }
       return data;
     },

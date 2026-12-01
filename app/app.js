@@ -36,6 +36,7 @@ const KUYRUK_EXPORT_COLS = [
   { label: "Test", value: (r) => r.test_adi },
   { label: "Klon", value: (r) => r.klon || "" },
   { label: "Kromojen", value: (r) => (r.kromojen === "kirmizi" ? "Kırmızı" : r.kromojen === "dab" ? "DAB" : "") },
+  { label: "Adet", value: (r) => (r.adet != null ? adetSayi(r) : "") },
   { label: "Kontrol", value: (r) => r.kontrol || "" },
   { label: "Tip", value: (r) => TIP[r.grup] || "Diğer" },
   { label: "İsteyen", value: (r) => r.isteyen_adi || "" },
@@ -956,7 +957,9 @@ function canliEtiket() {
 }
 function canliNotu() {
   if (canliDurum !== "SUBSCRIBED") return "Kanal bağlanıyor ya da bağlantı koptu; yeniden bağlanınca liste kendiliğinden senkronlanır.";
-  return canliMod === "tablo" ? "Yayın kanalı kurulamadı ya da 10 sn içinde bağlanamadı; tablolar dinleniyor. performans_sema.sql çalıştırıldı mı?"
+  // realtime_yayin_kaldir_sema.sql sonrası tablolar yayında değil: yedek kipte
+  // tablo olayı gelmez; liste periyodik tam senkronla tazelenir.
+  return canliMod === "tablo" ? `Yayın kanalı kurulamadı ya da 10 sn içinde bağlanamadı; tablolar dinleniyor. Tablolar artık realtime yayınında olmadığından bu kipte anlık olay GELMEZ — İş Kuyruğu görünürken ${TAM_SENKRON_ARALIK / 60000} dakikada bir ve sekmeye dönünce kendiliğinden tam senkronlanır (diğer sayfalar açılınca yüklenir). Kalıcıysa performans_sema.sql / ağ bağlantısını kontrol edin.`
     : "Değişiklikler tek özel kanaldan (istem-canli) geliyor.";
 }
 const zamanMetni = (ms) => (ms ? new Date(ms).toLocaleTimeString("tr-TR") : "—");
@@ -1134,6 +1137,7 @@ function renderQueuePage() {
     teslimAlt = b.dataset.ta;
     clearBulkSelection();
     renderTable();
+    if (teslimAlt === "eski" && !teslimEskiYuklu) teslimEskiYukle().then((ok) => { if (ok) renderTable(); });
   });
   $("#eskiHatirlatma").addEventListener("click", (e) => {
     if (e.target.closest("[data-eh-goster]")) {
@@ -1417,7 +1421,8 @@ function mergeRows(base, extra) {
 // (sunucuda, istatistik()), Excel'e Aktar (kuyruguDisaAktar — sunucudan tam
 // liste), Hizmetler ve otomatik yedekler onu hiç kullanmaz.
 function eskiGizli(r) {
-  return caseView === null && (Boolean(r.__vaka) || (Boolean(r.__arama) && !aramaSonucQ));
+  return caseView === null && (Boolean(r.__vaka) || (Boolean(r.__arama) && !aramaSonucQ)
+    || (Boolean(r.__tsEski) && !(teslimSekmesiAcik() && teslimAlt === "eski")));
 }
 // Eski açık iş: AYARLAR.eski_acik_gun günden önce istenmiş Bekleyen / Cihazda.
 const eskiAcikGun = () => { const n = Number(AYARLAR.eski_acik_gun); return Number.isInteger(n) && n >= 1 ? n : 14; };
@@ -1750,7 +1755,7 @@ function anaSatirDoldur(tr, r, { acik, showCaseSel, patRozet }) {
       <td class="c-durum">${durumAksiyon(r)}</td>
       <td class="c-pat"><span class="pat-bas">${caseSel}${patBasHTML(r.patoloji_no)}${duzRozet(r, "patoloji_no")}</span>${patEkHTML(patRozet, notIkonHTML(r), yazdirIkonu([r], "calisma"))}${patAltHTML(r.patoloji_no, r.kons_no)}${duzEski(r, "patoloji_no")}${ciktiEskiHTML(ciktiEskimi(r, "calisma"))}</td>
       <td class="c-blok">${blokKisaHTML(r.blok_no)}${duzRozet(r, "blok_no")}${caprazRozet(r, acik)}${duzEski(r, "blok_no")}</td>
-      <td class="c-test"><span class="tf" data-tf="testTam" data-v="${esc(r.test_adi)}" title="Bu isteğe göre filtrele">${esc(r.test_adi)}</span>${kromRozet(r)}${stokRozet(r)}${duyuruSatirIsaretiHTML(r)}${duzRozet(r, "test")}${tekrarTag}${yeniKalemler.has(r.kalem_id) ? `<span class="badge-yeni">Yeni</span>` : ""}${kesitRozeti(r)}${klonKontrolHTML(r)}${duzEski(r, "test")}</td>
+      <td class="c-test"><span class="tf" data-tf="testTam" data-v="${esc(r.test_adi)}" title="Bu isteğe göre filtrele">${esc(r.test_adi)}</span>${adetRozet(r)}${kromRozet(r)}${stokRozet(r)}${duyuruSatirIsaretiHTML(r)}${duzRozet(r, "test")}${tekrarTag}${yeniKalemler.has(r.kalem_id) ? `<span class="badge-yeni">Yeni</span>` : ""}${kesitRozeti(r)}${klonKontrolHTML(r)}${duzEski(r, "test")}</td>
       <td class="c-tip">${tipTag(r.grup)}</td>
       ${kisiTd(r.isteyen_adi, r.isteyen_kisaltma, "isteyenTam")}
       ${kisiTd(r.uzman_adi, r.uzman_kisaltma, "uzmanTam", duzRozet(r, "uzman") + duzEski(r, "uzman"))}
@@ -1927,6 +1932,47 @@ let teslimAlt = "yeni"; // "Teslim bekleyen" sekmesinde: "yeni" (< N gün) | "es
 const benimTeslim = (r) => Boolean(session) && teslimBekliyor(r)
   && (r.istem_yapan_id === session.id || r.uzman_id === session.id) && canTeslimAl(r);
 const teslimSeridiVar = () => Boolean(session) && yetki("teslim_al") && teslimAktif();
+// performans2_sema.sql: kuyruk 7+ günlük teslimsizleri getirmez. Sayılar
+// teslim_sayilari()'ndan (hafif), liste istek üzerine teslim_listesi()'nden
+// (__tsEski işaretli satırlar; yalnız "7+ gün" görünümlerinde).
+let teslimSunucu = null;      // { yeni, eski, gec } ya da null (fonksiyon yok / yüklenmedi)
+let teslimEskiYuklu = false;  // 7+ gün listesi rows'a eklendi mi
+let teslimEskiYukleniyor = null;
+let teslimSayiZaman = null;
+function teslimSayiTazele(hemen = false) {
+  if (!session || !teslimSeridiVar()) return;
+  clearTimeout(teslimSayiZaman);
+  teslimSayiZaman = setTimeout(async () => {
+    try {
+      const o = await Api.teslimSayilari();
+      teslimSunucu = o && typeof o.eski === "number" ? o : null;
+    } catch (e) { return; }
+    teslimArayuzuGuncelle();
+    if (currentPage === "kuyruk" && teslimSekmesiAcik()) renderDurumSekmeleri();
+    if ($("#tsPanel")) teslimPanelCiz();
+  }, hemen ? 0 : 800);
+}
+// 7+ gün sayısı: sunucudan (yoksa yüklü satırlardan).
+const teslimEskiSayi = (o) => (teslimSunucu && !teslimEskiYuklu ? teslimSunucu.eski : o.eski.length);
+async function teslimEskiYukle() {
+  if (teslimEskiYukleniyor) return teslimEskiYukleniyor;
+  teslimEskiYukleniyor = (async () => {
+    try {
+      const l = await Api.teslimListesiGetir("eski", 1000);
+      if (!Array.isArray(l)) return false; // eski veritabanı: zaten kuyrukta
+      const ids = new Set(rows.map((x) => x.kalem_id));
+      rows = rows.filter((x) => !x.__tsEski).concat(l.filter((x) => !ids.has(x.kalem_id) || rows.find((y) => y.kalem_id === x.kalem_id)?.__tsEski).map((x) => ({ ...x, __tsEski: true }))).sort(kuyrukSirasi);
+      teslimEskiYuklu = true;
+      if (l.toplam > l.length) toast(`İlk ${l.length} kalem gösteriliyor (toplam ${l.toplam})`);
+      return true;
+    } catch (e) {
+      toast("Eski teslim bekleyenler yüklenemedi", true);
+      return false;
+    } finally { teslimEskiYukleniyor = null; }
+  })();
+  return teslimEskiYukleniyor;
+}
+const teslimEskiGorunumu = () => (teslimSekmesiAcik() && teslimAlt === "eski") || Boolean($("#tsPanel") && tsEskiDahil);
 function teslimOzet(liste = rows) {
   const l = liste.filter(benimTeslim);
   const yeni = l.filter((r) => !teslimKayitYok(r));
@@ -1945,14 +1991,15 @@ function teslimArayuzuGuncelle() {
   }
   const el = $("#teslimSerit");
   if (!el) return;
-  const goster = var_ && caseView === null && (o.yeni.length || o.eski.length);
+  const goster = var_ && caseView === null && (o.yeni.length || teslimEskiSayi(o));
   el.classList.toggle("hidden", !goster);
   if (!goster) return;
   const vaka = new Set(o.yeni.map((r) => patNorm(r.patoloji_no))).size;
   el.classList.toggle("gec", o.gec.length > 0);
+  const eskiN = teslimEskiSayi(o);
   el.innerHTML = `<button type="button" class="ts-ac" data-ts-ac>
       <span class="ts-ikon" aria-hidden="true">📥</span>
-      <span><b>Teslim alınacaklar (${o.yeni.length})</b>${o.yeni.length ? ` · ${vaka} vaka` : ""}${o.gec.length ? ` · <span class="ts-gec">${o.gec.length} kalem ${teslimEsikSaat()} saati geçti</span>` : ""}${o.eski.length ? ` <span class="ts-eski">+${o.eski.length} teslim kaydı yok (${teslimKayitYokGun()}+ gün)</span>` : ""}</span>
+      <span><b>Teslim alınacaklar (${o.yeni.length})</b>${o.yeni.length ? ` · ${vaka} vaka` : ""}${o.gec.length ? ` · <span class="ts-gec">${o.gec.length} kalem ${teslimEsikSaat()} saati geçti</span>` : ""}${eskiN ? ` <span class="ts-eski">+${eskiN} teslim kaydı yok (${teslimKayitYokGun()}+ gün)</span>` : ""}</span>
       <span class="ts-git">Aç →</span></button>`;
 }
 // Günde bir kez (bu tarayıcıda, kullanıcı başına), yalnız gecikmiş kalem varsa.
@@ -1987,7 +2034,11 @@ function teslimPanelAc(vaka = null) {
     ov.addEventListener("click", teslimPanelTik);
     ov.addEventListener("change", (e) => {
       if (e.target.matches("[data-ts-sec]")) { const k = e.target.dataset.tsSec; if (e.target.checked) tsSecili.add(k); else tsSecili.delete(k); teslimPanelAltCiz(); }
-      if (e.target.id === "tsEski") { tsEskiDahil = e.target.checked; teslimPanelCiz(); }
+      if (e.target.id === "tsEski") {
+        tsEskiDahil = e.target.checked;
+        if (tsEskiDahil && !teslimEskiYuklu) { e.target.disabled = true; teslimEskiYukle().then(() => teslimPanelCiz()); }
+        else teslimPanelCiz();
+      }
     });
     ov.addEventListener("keydown", (e) => {
       if (e.key === "Escape") { e.preventDefault(); teslimPanelKapat(); }
@@ -2032,8 +2083,8 @@ function teslimPanelCiz() {
   let ust = "";
   if (tsVaka) {
     ust = `<div class="ts-bilgi">“${esc(tsVaka)}” vakası${vakalar.length ? "" : " — "}${vakalar.length ? "" : (tsVakaNot || "sizin teslim alacağınız kalem yok.")} <button type="button" class="linkbtn" data-ts-tumu>Tüm listeye dön</button></div>`;
-  } else if (ozet.eski.length) {
-    ust = `<label class="ilsk-anahtar ts-eski-kutu"><input type="checkbox" id="tsEski" ${tsEskiDahil ? "checked" : ""}> Teslim kaydı yok (${teslimKayitYokGun()}+ gün) olanları da göster (${ozet.eski.length})</label>`;
+  } else if (teslimEskiSayi(ozet)) {
+    ust = `<label class="ilsk-anahtar ts-eski-kutu"><input type="checkbox" id="tsEski" ${tsEskiDahil ? "checked" : ""}> Teslim kaydı yok (${teslimKayitYokGun()}+ gün) olanları da göster (${teslimEskiSayi(ozet)})</label>`;
   }
   g.innerHTML = ust + (vakalar.length ? `<ul class="ts-liste">${vakalar.map((v) => `<li class="ts-vaka">
       <label class="ts-sec"><input type="checkbox" data-ts-sec="${esc(v.k)}" ${tsSecili.has(v.k) ? "checked" : ""} aria-label="${esc(v.pat)} vakasını seç"></label>
@@ -2043,7 +2094,7 @@ function teslimPanelCiz() {
       </div>
       <button type="button" class="btn-ghost btn-sm ts-hepsi" data-ts-vaka="${esc(v.k)}">Bu vakanın hepsini teslim aldım${v.kalemler.length > 1 ? ` (${v.kalemler.length})` : ""}</button>
     </li>`).join("")}</ul>`
-    : !tsVaka ? `<div class="dy-bos">Teslim alınacak kaleminiz yok.${ozet.eski.length && !tsEskiDahil ? ` (${ozet.eski.length} eski kalem gizli)` : ""}</div>` : "");
+    : !tsVaka ? `<div class="dy-bos">Teslim alınacak kaleminiz yok.${teslimEskiSayi(ozet) && !tsEskiDahil ? ` (${teslimEskiSayi(ozet)} eski kalem gizli)` : ""}</div>` : "");
   teslimPanelAltCiz();
 }
 let tsVakaNot = "";
@@ -2083,7 +2134,10 @@ async function teslimKalemleriAl(kalemler) {
     toast(teslimHataMesaji(e, "Teslim alınamadı"), true);
   }
   tsAramaSatirlari = [];
+  const alinan = new Set(kalemler.map((x) => x.kalem_id));
+  rows = rows.filter((x) => !(x.__tsEski && alinan.has(x.kalem_id)));
   await loadQueue();
+  teslimSayiTazele(true);
   if ($("#tsPanel")) { tsSecili.clear(); teslimPanelCiz(); }
 }
 function teslimPanelTik(e) {
@@ -2546,7 +2600,7 @@ function iliskiliSatirHTML(r, dahil = false) {
       <td class="c-durum">${dahil ? durumAksiyon(r, etiket) : `<div class="dacts">${etiket}<span class="pill ${PILL[r.durum][0]}">${PILL[r.durum][1]}</span></div>`}</td>
       <td class="c-pat"><span class="pat-bas">${patBasHTML(r.patoloji_no)}${duzRozet(r, "patoloji_no")}</span>${patEkHTML(oncelikRozeti(r.oncelik), notIkonHTML(r), dahil ? yazdirIkonu([r], "calisma") : "")}${patAltHTML(r.patoloji_no, r.kons_no)}${duzEski(r, "patoloji_no")}${dahil ? ciktiEskiHTML(ciktiEskimi(r, "calisma")) : ""}</td>
       <td class="c-blok">${blokKisaHTML(r.blok_no)}${duzRozet(r, "blok_no")}${duzEski(r, "blok_no")}</td>
-      <td class="c-test">${esc(r.test_adi)}${kromRozet(r)}${duzRozet(r, "test")}${kesitRozeti(r)}${klonKontrolHTML(r)}${duzEski(r, "test")}</td>
+      <td class="c-test">${esc(r.test_adi)}${adetRozet(r)}${kromRozet(r)}${duzRozet(r, "test")}${kesitRozeti(r)}${klonKontrolHTML(r)}${duzEski(r, "test")}</td>
       <td class="c-tip">${tipTag(r.grup)}</td>
       ${kisiTd(r.isteyen_adi, r.isteyen_kisaltma)}
       ${kisiTd(r.uzman_adi, r.uzman_kisaltma, null, duzRozet(r, "uzman") + duzEski(r, "uzman"))}
@@ -2600,7 +2654,7 @@ function renderDurumSekmeleri() {
     const acik = teslimSekmesiAcik();
     ta.classList.toggle("hidden", !acik);
     if (acik) {
-      const eskiN = kapsamdakiler.filter(teslimKayitYok).length;
+      const eskiN = teslimEskiYuklu || !teslimSunucu ? rows.filter((x) => !(eskiGizli(x) && !x.__tsEski) && kapsamaUyar(x) && teslimKayitYok(x)).length : teslimSunucu.eski;
       ta.innerHTML = `<button type="button" class="${teslimAlt === "yeni" ? "on" : ""}" data-ta="yeni">Son ${teslimKayitYokGun()} gün <span class="count">${say("teslim")}</span></button>`
         + `<button type="button" class="${teslimAlt === "eski" ? "on" : ""}" data-ta="eski" title="Tamamlanalı ${teslimKayitYokGun()} günden fazla, teslim alınmamış — yine teslim alınabilir">Teslim kaydı yok (${teslimKayitYokGun()}+ gün) <span class="count">${eskiN}</span></button>`;
     }
@@ -2742,8 +2796,8 @@ function gorunenKesitBloklari() {
 function kesitOzeti(list, html = false) {
   const k = new Map(), e = [];
   const ad = (r) => (html
-    ? `<span class="yl-test">${esc(r.test_adi)}${r.kromojen === "kirmizi" ? ` <b class="yl-krom">KIRMIZI</b>` : ""}</span>${r.kontrol ? ` <span class="yl-kontrol">K: ${esc(r.kontrol)}</span>` : ""}`
-    : `${r.test_adi}${r.kromojen === "kirmizi" ? " KIRMIZI" : ""}`);
+    ? `<span class="yl-test">${esc(r.test_adi)}${adetSayi(r) > 1 ? ` <b class="yl-adet">×${adetSayi(r)}</b>` : ""}${r.kromojen === "kirmizi" ? ` <b class="yl-krom">KIRMIZI</b>` : ""}</span>${r.kontrol ? ` <span class="yl-kontrol">K: ${esc(r.kontrol)}</span>` : ""}`
+    : `${r.test_adi}${adetSayi(r) > 1 ? ` ×${adetSayi(r)}` : ""}${r.kromojen === "kirmizi" ? " KIRMIZI" : ""}`);
   list.forEach((r) => {
     if (grupE(r.grup)) { e.push(ad(r)); return; }
     if (!k.has(r.grup)) k.set(r.grup, []);
@@ -2858,7 +2912,7 @@ function showBlokDetay(b) {
       <div class="blok-ozet">${b.tur === "arsiv" ? `İHK için ${b.kalemler.filter((r) => ihkMi(r.grup)).length} · YK/HK için ${b.kalemler.filter((r) => !ihkMi(r.grup)).length}` : esc(kesitOzeti(b.kesilecek)) || "—"}</div>
       <div class="m-label" style="margin-top:16px">Bu bloktaki istekler</div>
       <div class="blok-kalemler">${kalemler.map((r) => `<a href="#" class="blok-kalem" data-goto="${r.kalem_id}">
-        <span class="bk-test">${esc(r.test_adi)}</span>${kromRozet(r)}${tipTag(r.grup)}<span class="pill ${PILL[r.durum][0]}">${PILL[r.durum][1]}</span>${kesitRozeti(r)}
+        <span class="bk-test">${esc(r.test_adi)}</span>${adetRozet(r)}${kromRozet(r)}${tipTag(r.grup)}<span class="pill ${PILL[r.durum][0]}">${PILL[r.durum][1]}</span>${kesitRozeti(r)}
       </a>`).join("")}</div>
       <div class="m-label" style="margin-top:16px">Notlar</div>
       <div class="notlar" id="blokNotlar">${notlar || (tamNot ? `<div class="not-bos">Not yok.</div>` : `<div class="not-bos">Notlar yükleniyor…</div>`)}</div>
@@ -3201,10 +3255,13 @@ const duzEski = (r, alan) => { const d = duzBilgi(r, alan); return d ? `<div cla
 // klon + KIRMIZI bölünmez (yl-test); kontrol test adıyla aynı boyda, kalın,
 // ince çerçeveli etiket; satır sığmazsa yalnız etiket bütün halde alt satıra
 // kayar. Kontrol yoksa etiket yok. Yalnız yazdırma.
-const yazdirTestHTML = (r) => `<span class="yl-test">${esc(r.test_adi)}${r.klon ? ` <span class="yl-klon">(${esc(r.klon)})</span>` : ""}${r.kromojen === "kirmizi" ? ` <b class="yl-krom">KIRMIZI</b>` : ""}</span>`
+const yazdirTestHTML = (r) => `<span class="yl-test">${esc(r.test_adi)}${adetSayi(r) > 1 ? ` <b class="yl-adet">×${adetSayi(r)}</b>` : ""}${r.klon ? ` <span class="yl-klon">(${esc(r.klon)})</span>` : ""}${r.kromojen === "kirmizi" ? ` <b class="yl-krom">KIRMIZI</b>` : ""}</span>`
   + (r.kontrol ? ` <span class="yl-kontrol">K: ${esc(r.kontrol)}</span>` : "");
 // Ekran: kırmızı kromojen rozeti; bekleyen kalemde stokta yok uyarısı.
 const kromRozet = (r) => (r && r.kromojen === "kirmizi" ? `<span class="krom-rozet" title="Kırmızı kromojen">KIRMIZI</span>` : "");
+// Adet (hizmet_disi_adet_sema.sql): 1'den büyükse "×5".
+const adetSayi = (r) => Math.max(1, Number(r && r.adet) || 1);
+const adetRozet = (r) => (adetSayi(r) > 1 ? `<span class="adet-rozet" title="${adetSayi(r)} adet">×${adetSayi(r)}</span>` : "");
 let STOK_YOK = new Map(); // test_id → test (stok "yok")
 function stokRozet(r) {
   if (!KV3 || !r || r.durum !== "bekleyen" || !r.test_id) return "";
@@ -4409,8 +4466,17 @@ async function tamSenkron() {
     if (kalan.length) liste = liste.concat(kalan).sort(kuyrukSirasi);
   }
   const eskiSecili = selId ? rows.find((r) => r.kalem_id === selId) : null;
+  // 7+ gün teslim listesi yüklüyse korunur (arkadan tazelenir).
+  if (teslimEskiYuklu) {
+    const ids = new Set(liste.map((x) => x.kalem_id));
+    const kalan = rows.filter((x) => x.__tsEski && !ids.has(x.kalem_id));
+    if (kalan.length) liste = liste.concat(kalan).sort(kuyrukSirasi);
+  }
   rows = liste; gizliEskiSayisi = gizli; dahaEskiVar = daha;
   sonTamSenkron = Date.now();
+  teslimSayiTazele(true);
+  if (teslimEskiYuklu && teslimEskiGorunumu()) teslimEskiYukle().then((ok) => { if (ok && currentPage === "kuyruk") renderTable(); });
+  else if (teslimEskiYuklu && !teslimEskiGorunumu()) { teslimEskiYuklu = false; rows = rows.filter((x) => !x.__tsEski); }
   detayOnbellek.clear();
   yeniIstemKontrol(liste);
   sistemSayfasiTazele();
@@ -4515,6 +4581,7 @@ function canliOlay(e) {
       else if (e.k) { bekKalem.add(e.k); if (e.o === "INSERT") bekYeni.add(e.k); detayOnbellek.delete(e.k); }
       else bekTam = true;
       hizmetlerDegisti();
+      teslimSayiTazele();
       break;
     case "istemler":
       if (e.o === "DELETE") { if (e.id) bekSilIstem.add(e.id); } else if (e.id) bekIstem.add(e.id); else bekTam = true;
@@ -4595,7 +4662,8 @@ function satirlariBirlestir(gelen) {
   const pencerede = (r) => r.durum !== "tamamlandi" || teslimBekliyor(r)
     || (r.kesildi_at && Date.parse(r.kesildi_at) >= kesSinir)
     || sinir === null || (r.tamamlandi_at && Date.parse(r.tamamlandi_at) >= sinir);
-  const isaretle = (g, eski) => (pencerede(g) ? g : { ...g, __vaka: eski && eski.__vaka, __arama: eski && eski.__arama });
+  const isaretle = (g, eski) => (eski && eski.__tsEski ? (teslimBekliyor(g) ? { ...g, __tsEski: true } : { ...g, __vaka: true })
+    : pencerede(g) ? g : { ...g, __vaka: eski && eski.__vaka, __arama: eski && eski.__arama });
   const gorulen = new Set();
   const out = rows.map((r) => {
     const g = yeni.get(r.kalem_id);
@@ -4875,7 +4943,7 @@ async function showDetail(r) {
       <div class="d-blok">${esc(r.blok_no)}${duzRozet(r, "blok_no")}</div>${duzEski(r, "blok_no")}
       ${ciktiEskiHTML(ciktiEskimi(r, "calisma"))}
     </div>
-    <div class="d-test"><div class="n">${esc(r.test_adi)}${kromRozet(r)}${stokRozet(r)}${duzRozet(r, "test")}</div>${duzEski(r, "test")}${r.klon ? `<div class="c">Klon ${esc(r.klon)}</div>` : ""}${r.kontrol ? `<div class="c kontrol">Kontrol: ${esc(r.kontrol)}</div>` : ""}</div>
+    <div class="d-test"><div class="n">${esc(r.test_adi)}${adetRozet(r)}${kromRozet(r)}${stokRozet(r)}${duzRozet(r, "test")}</div>${duzEski(r, "test")}${r.klon ? `<div class="c">Klon ${esc(r.klon)}</div>` : ""}${r.kontrol ? `<div class="c kontrol">Kontrol: ${esc(r.kontrol)}</div>` : ""}</div>
     ${tekrarInfo}
     ${canTekrar ? `<div class="m-sec"><button class="btn-ghost btn-sm" id="tekrarBtn" style="width:100%">↻ Tekrar İste</button><div id="dTekrarUyari">${tekrarUyariHTML(r)}</div></div>` : ""}
     <div class="d-grid">
@@ -5366,7 +5434,9 @@ function renderPicked() {
       ? `<button type="button" class="krom-nokta${c.kromojen === "kirmizi" ? " kirmizi" : ""}" data-krom="${esc(c.key)}" title="Kromojen: ${c.kromojen === "kirmizi" ? "Kırmızı" : "DAB"} — değiştirmek için dokunun" aria-label="${esc(c.ad)} kromojen: ${c.kromojen === "kirmizi" ? "Kırmızı" : "DAB"}"></button>`
       : "";
     const eski = c.kind === "custom" && KV3 ? `<small class="anti-stok" title="Katalogda yok — kaydedilmez">katalogda yok</small>` : "";
-    return `<span class="anti sel${c.kind === "cat" && c.kromojen === "kirmizi" && kromojenGrubu(c.grup) ? " krom-kirmizi" : ""}${t && stokYok(t) ? " stokyok" : ""}" data-kind="${c.kind}" data-key="${esc(c.key)}">${krom}${esc(c.ad)}${yeniRozet(t)}${c.klon ? `<small>${esc(c.klon)}</small>` : ""}${t ? stokEtiketi(t) : ""}${eski}${c.kind === "cat" ? testDuyuruIsareti(c.key) : ""}</span>`;
+    const adetKutu = c.kind === "cat" && t && t.adet_sorulur
+      ? `<label class="adet-kutu" title="Adet (lam sayısı)">×<input type="number" min="1" max="20" step="1" inputmode="numeric" data-adet="${esc(c.key)}" value="${adetSayi(selectedTests.get(c.key))}" aria-label="${esc(c.ad)} adet"></label>` : "";
+    return `<span class="anti sel${c.kind === "cat" && c.kromojen === "kirmizi" && kromojenGrubu(c.grup) ? " krom-kirmizi" : ""}${t && stokYok(t) ? " stokyok" : ""}" data-kind="${c.kind}" data-key="${esc(c.key)}">${krom}${esc(c.ad)}${yeniRozet(t)}${c.klon ? `<small>${esc(c.klon)}</small>` : ""}${t ? stokEtiketi(t) : ""}${eski}${adetKutu}${c.kind === "cat" ? testDuyuruIsareti(c.key) : ""}</span>`;
   }).join("");
   // Kromojen satırı: seçili İHK testi varsa — hepsine birden DAB / Kırmızı.
   let ks = $("#kromSatir");
@@ -5389,8 +5459,15 @@ function renderPicked() {
     }
   }
   renderFormDuyurulari();
+  wrap.querySelectorAll("[data-adet]").forEach((inp) => {
+    const yaz = () => { const v = selectedTests.get(inp.dataset.adet); if (v) { v.adet = Math.min(20, Math.max(1, Math.round(Number(inp.value) || 1))); inp.value = v.adet; } };
+    inp.addEventListener("change", yaz);
+    inp.addEventListener("input", () => { const v = selectedTests.get(inp.dataset.adet); const n = Math.round(Number(inp.value)); if (v && n >= 1 && n <= 20) v.adet = n; });
+    ["pointerdown", "mousedown", "click"].forEach((ev) => inp.addEventListener(ev, (e) => e.stopPropagation()));
+  });
   wrap.querySelectorAll(".anti").forEach((el) => {
     el.onclick = (e) => {
+      if (e.target.closest(".adet-kutu")) return;
       const kb = e.target.closest("[data-krom]");
       if (kb) {
         e.stopPropagation();
@@ -5651,7 +5728,7 @@ async function bulkPickSelect() {
 
 function collectPickedTestler() {
   const testler = [];
-  selectedTests.forEach((v, id) => testler.push({ test_id: id, grup: v.grup, ...(kromojenGrubu(v.grup) && v.kromojen === "kirmizi" ? { kromojen: "kirmizi" } : {}) }));
+  selectedTests.forEach((v, id) => testler.push({ test_id: id, grup: v.grup, ...(kromojenGrubu(v.grup) && v.kromojen === "kirmizi" ? { kromojen: "kirmizi" } : {}), ...(adetSayi(v) > 1 ? { adet: adetSayi(v) } : {}) }));
   customItems.filter((c) => c.sel).forEach((c) => testler.push({ ozel_test: c.ad, grup: c.grup }));
   return testler;
 }
@@ -5838,12 +5915,12 @@ function sepetYaz(liste) {
 const sepetKalemSayisi = (v) => Math.max(1, (v.bloklar || []).length) * (v.testler || []).length;
 const sepetOzet = (liste) => ({ vaka: liste.length, test: liste.reduce((n, v) => n + sepetKalemSayisi(v), 0) });
 const sepetBlokTxt = (v) => (v.bloklar && v.bloklar.length ? v.bloklar.join(", ") : "—");
-const sepetTestTxt = (v) => v.testler.map((t) => `${t.ad}${t.kromojen === "kirmizi" ? " (Kırmızı)" : ""}`).join(", ");
+const sepetTestTxt = (v) => v.testler.map((t) => `${t.ad}${adetSayi(t) > 1 ? ` ×${adetSayi(t)}` : ""}${t.kromojen === "kirmizi" ? " (Kırmızı)" : ""}`).join(", ");
 
 // Formdaki seçili testler, adlarıyla (sepet ve "önceki vakanın testleri" için).
 function secilenTestler() {
   const l = [];
-  selectedTests.forEach((v, id) => l.push({ test_id: id, ozel_test: null, grup: v.grup, ad: v.ad, klon: v.klon || "", ...(kromojenGrubu(v.grup) && v.kromojen === "kirmizi" ? { kromojen: "kirmizi" } : {}) }));
+  selectedTests.forEach((v, id) => l.push({ test_id: id, ozel_test: null, grup: v.grup, ad: v.ad, klon: v.klon || "", ...(kromojenGrubu(v.grup) && v.kromojen === "kirmizi" ? { kromojen: "kirmizi" } : {}), ...(adetSayi(v) > 1 ? { adet: adetSayi(v) } : {}) }));
   customItems.filter((c) => c.sel).forEach((c) => l.push({ test_id: null, ozel_test: c.ad, grup: c.grup, ad: c.ad, klon: "" }));
   return l;
 }
@@ -6024,7 +6101,7 @@ function sepetDuzenle(id) {
   formKonsYukle(v.kons_no || null);
   v.bloklar.forEach((b) => addBlockChip(b));
   v.testler.forEach((t) => {
-    if (t.test_id) selectedTests.set(t.test_id, { ad: t.ad, klon: t.klon || "", grup: t.grup, kromojen: t.kromojen || "dab" });
+    if (t.test_id) selectedTests.set(t.test_id, { ad: t.ad, klon: t.klon || "", grup: t.grup, kromojen: t.kromojen || "dab", adet: adetSayi(t) });
     else serbestEkle(t.ozel_test || t.ad, t.grup);
   });
   serbestAtlananBildir();
@@ -6101,7 +6178,7 @@ async function topluGonder() {
   try {
     const s = await Api.topluIstemOlustur(liste.map((v) => ({
       patoloji_no: v.patoloji_no, ...(v.kons_no ? { kons_no: v.kons_no } : {}), uzman_id: v.uzman_id, oncelik: v.oncelik, not_metni: v.not_metni,
-      bloklar: v.bloklar, testler: v.testler.map((t) => ({ test_id: t.test_id || null, ozel_test: t.ozel_test || null, grup: t.grup, ...(t.kromojen === "kirmizi" ? { kromojen: "kirmizi" } : {}) })),
+      bloklar: v.bloklar, testler: v.testler.map((t) => ({ test_id: t.test_id || null, ozel_test: t.ozel_test || null, grup: t.grup, ...(t.kromojen === "kirmizi" ? { kromojen: "kirmizi" } : {}), ...(adetSayi(t) > 1 ? { adet: adetSayi(t) } : {}) })),
     })));
     sonUzmanKaydet(liste[liste.length - 1].uzman_id);
     sepetAcik = false;
@@ -6708,7 +6785,13 @@ const HIZ_SORT_FIELD = { pat: "patoloji_no", isteyen: "isteyen_adi", uzman: "uzm
 //                  kalemi yok) — Api.getHizmetler → yazdirilmamis
 //  Yazdırılmış   = girilmemiş ve yukarıdakilerin hiçbiri değil
 // Tekrar istemleri ayrı sekme değil: rozetle + üstteki tekrar seçimiyle.
-const HIZ_SEKMELER = [["yazdirilmamis", "Yazdırılmamış"], ["yazdirilmis", "Yazdırılmış"], ["girilmis", "Girilmiş"]];
+const HIZ_SEKMELER = [["yazdirilmamis", "Yazdırılmamış"], ["yazdirilmis", "Yazdırılmış"], ["girilmis", "Girilmiş"], ["girilemedi", "Girilemedi"]];
+// Sunucu özeti (performans2_sema.sql → hizmetler_getir): sayılar, daha eski var mı,
+// sayfalama sınırı; "Daha eskileri yükle" ile gelenler yenilemede korunur.
+let hizSunucu = null;           // { sayilar, daha, sinir } | null (eski yol)
+let hizEskiler = [];            // "Daha eskileri yükle" ile gelenler
+let hizEskiSinir = null;        // bir sonraki sayfanın üst sınırı
+const HIZ_PENCERE_GUN = 7;
 let hizSekme = "yazdirilmamis";
 const HIZ_TEKRAR = [["hepsi", "Tümü"], ["sadece", "Sadece tekrarlar"], ["haric", "Tekrarlar hariç"]];
 let hizTekrar = "hepsi";
@@ -6723,8 +6806,11 @@ function hizGrupla() {
   try { return localStorage.getItem(HIZ_GRUPLA_KEY) !== "0"; } catch (e) { return true; }
 }
 function hizSekmesi(h) {
+  if (h.fatura_durumu === "girilemedi") return "girilemedi";
   return h.fatura_girildi ? "girilmis" : h.yazdirilmamis ? "yazdirilmamis" : "yazdirilmis";
 }
+const hizGirilemediDestek = () => hizmetlerList.some((h) => h.fatura_durumu !== undefined);
+const canGirilemediGeriAl = (h) => isAdmin() || Boolean(session && h.girilemedi && h.girilemedi.kim_id === session.id);
 const hizTekrarUyar = (h) => (hizTekrar === "sadece" ? h.tekrar : hizTekrar === "haric" ? !h.tekrar : true);
 const hizYeniEsik = () => hizSonYazdirma || new Date(Date.now() - HIZ_YENI_YEDEK_SAAT * 3600000).toISOString();
 const hizYeniMi = (h) => hizSekmesi(h) === "yazdirilmamis" && new Date(h.created_at) > new Date(hizYeniEsik());
@@ -6807,7 +6893,9 @@ const HIZMETLER_EXPORT_COLS = [
   { label: "Düzeltildi", value: (h) => (h.pat_duzeltme ? `Patoloji no: ${h.pat_duzeltme.eski} → ${h.patoloji_no}` : "") },
   { label: "Tarih", value: (h) => formatDT(h.created_at) },
   { label: "Yazdırma", value: hizYazdirmaTxt },
-  { label: "Fatura Durumu", value: (h) => (h.fatura_girildi ? "Girildi" : "Girilmedi") },
+  { label: "Fatura Durumu", value: (h) => (h.fatura_durumu === "girilemedi" ? "Girilemedi" : h.fatura_girildi ? "Girildi" : "Bekliyor") },
+  { label: "Girilemedi Sebebi", value: (h) => (h.fatura_durumu === "girilemedi" && h.girilemedi ? h.girilemedi.sebep || "" : "") },
+  { label: "Girilemedi İşaretleyen", value: (h) => (h.fatura_durumu === "girilemedi" && h.girilemedi ? `${h.girilemedi.kim || ""} · ${formatDT(h.girilemedi.zaman)}` : "") },
   { label: "Fatura Giren", value: (h) => h.fatura_giren_adi || "" },
   { label: "Fatura Zamanı", value: (h) => (h.fatura_zamani ? formatDT(h.fatura_zamani) : "") },
 ];
@@ -6854,6 +6942,8 @@ function renderHizmetlerPage() {
       <button class="act act-tamamla hidden" id="hizBulkGirBtn">Seçilenleri Girildi işaretle</button>
       <button class="btn-ghost btn-sm" id="hizBulkYazdirBtn">${YAZDIR_IKON} Seçilenleri yazdır</button>
       <button class="btn-ghost btn-sm hidden" id="hizBulkGeriBtn">↺ Seçilenlerin girişini geri al</button>
+      <button class="btn-ghost btn-sm hidden" id="hizBulkGirilemediBtn">✕ Girilemedi olarak işaretle</button>
+      <button class="btn-ghost btn-sm hidden" id="hizBulkGlGeriBtn">↺ Seçilenleri geri al</button>
       <button class="ub-x" id="hizBulkClearBtn" title="Seçimi temizle">×</button>
     </div>
     <div class="tablewrap">
@@ -6872,6 +6962,8 @@ function renderHizmetlerPage() {
   $("#hizBulkYazdirBtn").addEventListener("click", () => hizmetlerYazdir());
   $("#hizBulkGirBtn").addEventListener("click", hizTopluGir);
   $("#hizBulkGeriBtn").addEventListener("click", hizTopluGeriAl);
+  $("#hizBulkGirilemediBtn").addEventListener("click", () => hizGirilemediIsaretle(hizSeciliGorunen().filter((h) => h.fatura_durumu === "bekliyor")));
+  $("#hizBulkGlGeriBtn").addEventListener("click", () => hizGirilemediGeriAl(hizSeciliGorunen().filter((h) => h.fatura_durumu === "girilemedi")));
   $("#hizBulkClearBtn").addEventListener("click", () => { hizSecili = new Set(); hizSecimiYansit(); });
   $("#hizTabs").addEventListener("click", (e) => {
     const b = e.target.closest("[data-hs]"); if (!b) return;
@@ -6925,6 +7017,12 @@ function renderHizmetlerPage() {
     if (ipucu) { toast(ipucu.title); return; }
     const geri = e.target.closest("[data-hiz-geri]");
     if (geri) { const h = hizmetlerList.find((x) => x.istem_id === geri.dataset.hizGeri); if (h) faturaGeriAl(h); return; }
+    const gl = e.target.closest("[data-hiz-girilemedi]");
+    if (gl) { const h = hizmetlerList.find((x) => x.istem_id === gl.dataset.hizGirilemedi); if (h) hizGirilemediIsaretle([h]); return; }
+    const glGeri = e.target.closest("[data-hiz-gl-geri]");
+    if (glGeri) { const h = hizmetlerList.find((x) => x.istem_id === glGeri.dataset.hizGlGeri); if (h) hizGirilemediGeriAl([h]); return; }
+    const daha = e.target.closest("[data-hiz-daha]");
+    if (daha) { hizDahaEskiYukle(daha); return; }
     // Metne tıklamak hiçbir şey yapmaz (sekreter seçip kopyalayabilsin);
     // kopyalama ve vakaya gitme ayrı küçük ikonlarla.
     const kopya = e.target.closest("[data-kopyala]");
@@ -6979,7 +7077,20 @@ function renderHizmetlerPage() {
 async function loadHizmetler() {
   let son = hizSonYazdirma;
   try {
-    [hizmetlerList, son] = await Promise.all([Api.getHizmetler(), Api.sonHizmetlerYazdirmam(session.id)]);
+    let liste;
+    [liste, son] = await Promise.all([
+      typeof Api.hizmetlerGetir === "function" ? Api.hizmetlerGetir({ gun: HIZ_PENCERE_GUN }) : null,
+      Api.sonHizmetlerYazdirmam(session.id)]);
+    if (liste) {
+      hizSunucu = { sayilar: liste.sayilar, daha: liste.daha, sinir: liste.sinir };
+      if (!hizEskiler.length) hizEskiSinir = liste.sinir;
+      const var_ = new Set(liste.map((h) => h.istem_id));
+      // Önceden yüklenmiş eskiler: hâlâ pencere dışındaysa listede kalır.
+      hizmetlerList = liste.concat(hizEskiler.filter((h) => !var_.has(h.istem_id)));
+    } else {
+      hizSunucu = null;
+      hizmetlerList = await Api.getHizmetler();
+    }
   } catch (e) {
     toast("Hizmetler yüklenemedi — hizmetler_sema.sql çalıştırıldı mı?", true);
     hizmetlerList = [];
@@ -6987,6 +7098,27 @@ async function loadHizmetler() {
   hizSonYazdirma = son;
   if (currentPage !== "hizmetler") return;
   renderHizTable();
+}
+// "Daha eskileri yükle" (Girilmiş / Girilemedi): işlem zamanı sınırdan eskiler, sayfa sayfa.
+async function hizDahaEskiYukle(btn) {
+  if (!hizSunucu || !hizEskiSinir) return;
+  if (btn) btn.disabled = true;
+  try {
+    const l = await Api.hizmetlerGetir({ once: hizEskiSinir, limit: 300 });
+    if (!l) return;
+    const var_ = new Set(hizmetlerList.map((h) => h.istem_id));
+    const yeni = l.filter((h) => !var_.has(h.istem_id));
+    hizEskiler = hizEskiler.concat(yeni);
+    hizmetlerList = hizmetlerList.concat(yeni);
+    hizEskiSinir = l.sinir || hizEskiSinir;
+    hizSunucu.dahaEski = l.daha;
+    renderHizTable();
+    toast(yeni.length ? `${yeni.length} eski istem yüklendi` : "Daha eski kayıt yok");
+  } catch (e) {
+    toast("Eski kayıtlar yüklenemedi", true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 function renderHizHead() {
@@ -7027,9 +7159,17 @@ function renderHizTable() {
   tb.innerHTML = "";
   // Sayaçlar: sekmenin tamamı (tekrar seçimine göre; arama/sütun filtresine bakılmaz).
   const kapsam = hizmetlerList.filter(hizTekrarUyar);
+  const sunucuSayi = (k) => {
+    const sy = hizSunucu && hizSunucu.sayilar;
+    if (!sy || (k !== "girilmis" && k !== "girilemedi")) return null;
+    const n = Number(sy[k] || 0), t = Number(sy[k + "_tekrar"] || 0);
+    return hizTekrar === "sadece" ? t : hizTekrar === "haric" ? n - t : n;
+  };
   HIZ_SEKMELER.forEach(([k]) => {
     const el = document.querySelector(`[data-hc="${k}"]`);
-    if (el) el.textContent = kapsam.filter((h) => hizSekmesi(h) === k).length;
+    const btn = document.querySelector(`#hizTabs [data-hs="${k}"]`);
+    if (btn) btn.classList.toggle("hidden", k === "girilemedi" && !hizGirilemediDestek());
+    if (el) { const sv = sunucuSayi(k); el.textContent = sv != null ? sv : kapsam.filter((h) => hizSekmesi(h) === k).length; }
     const y = document.querySelector(`[data-hy="${k}"]`);
     if (y) {
       const n = k === "yazdirilmamis" ? kapsam.filter(hizYeniMi).length : 0;
@@ -7059,6 +7199,12 @@ function renderHizTable() {
     }
     liste.forEach((h) => hizSatiriEkle(tb, h));
   });
+  if (hizSunucu && (hizSekme === "girilmis" || hizSekme === "girilemedi") && (hizEskiler.length ? hizSunucu.dahaEski !== false : hizSunucu.daha)) {
+    const tr = document.createElement("tr");
+    tr.className = "hiz-daha";
+    tr.innerHTML = `<td colspan="${HIZ_SUTUN}"><button type="button" class="btn-ghost btn-sm" data-hiz-daha>Daha eskileri yükle</button> <span class="hiz-daha-not">Son ${HIZ_PENCERE_GUN} günden eski girilmiş / girilemedi kayıtlar</span></td>`;
+    tb.appendChild(tr);
+  }
   $("#hizClearFiltersBtn")?.classList.toggle("hidden", !hizHasActiveFilters());
   hizSecimiYansit();
 }
@@ -7094,6 +7240,8 @@ function hizSecimiYansit() {
     $("#hizBulkCount").textContent = `${n} seçili`;
     $("#hizBulkGirBtn").classList.toggle("hidden", hizSekme !== "yazdirilmis");
     $("#hizBulkGeriBtn").classList.toggle("hidden", hizSekme !== "girilmis");
+    $("#hizBulkGirilemediBtn").classList.toggle("hidden", !hizGirilemediDestek() || (hizSekme !== "yazdirilmamis" && hizSekme !== "yazdirilmis"));
+    $("#hizBulkGlGeriBtn").classList.toggle("hidden", hizSekme !== "girilemedi");
     $("#hizBulkYazdirBtn").innerHTML = `${YAZDIR_IKON} ${hizSekme === "yazdirilmis" ? "Seçilenleri tekrar yazdır" : "Seçilenleri yazdır"}`;
   }
   const yb = $("#hizYazdirBtn");
@@ -7129,9 +7277,12 @@ function hizSatiriEkle(tb, h) {
     const tr = document.createElement("tr");
     tr.dataset.istem = h.istem_id;
     const geriBilgi = h.son_geri_alma ? ` · Daha önce geri alındı: ${h.son_geri_alma.kim || "—"}, ${formatDT(h.son_geri_alma.zaman)}` : "";
-    const act = h.fatura_girildi
+    const gl = h.girilemedi;
+    const act = h.fatura_durumu === "girilemedi"
+      ? `<span class="hiz-girilemedi" title="Girilemedi: ${esc((gl && gl.sebep) || "—")} · ${esc((gl && gl.kim) || "—")} · ${esc(gl ? formatDateFull(gl.zaman) : "")}"><b>✕ ${esc((gl && gl.sebep) || "Girilemedi")}</b> · ${esc((gl && gl.kim) || "—")} · ${gl ? formatDT(gl.zaman) : ""}</span>${canGirilemediGeriAl(h) ? `<button class="ab-geri" data-hiz-gl-geri="${h.istem_id}" data-tip="Geri al" aria-label="Girilemedi işaretini geri al">${GERI_IKON}<span class="ab-geri-y">Geri al</span></button>` : ""}`
+      : h.fatura_girildi
       ? `<span class="hiz-girildi" title="Girdi: ${esc(h.fatura_giren_adi || "—")} · ${esc(formatDateFull(h.fatura_zamani))}${esc(geriBilgi)}">✓ ${esc(h.fatura_giren_adi || "—")} · ${formatDT(h.fatura_zamani)}</span>${canFaturaGeriAl(h) ? `<button class="ab-geri" data-hiz-geri="${h.istem_id}" data-tip="Geri Al" aria-label="Fatura girişini geri al">${GERI_IKON}<span class="ab-geri-y">Geri Al</span></button>` : ""}`
-      : `<button class="act" data-hiz="${h.istem_id}">Gir</button>`;
+      : `<button class="act" data-hiz="${h.istem_id}">Gir</button>${h.fatura_durumu !== undefined ? `<button class="act act-girilemedi" data-hiz-girilemedi="${h.istem_id}" title="Faturası girilemedi (ör. süresi geçti) — Girilemedi sekmesine taşı">Girilemedi</button>` : ""}`;
     // Baskıdan sonra düzeltildiyse o rozet; değilse (yalnız) patoloji no düzeltmesi rozeti.
     const patDuz = h.duzeltme_sonrasi ? hizDuzeltildiRozeti(h)
       : h.pat_duzeltme ? `<span class="duz-rozet" title="Düzeltildi: ${esc(h.pat_duzeltme.kim)} · ${esc(formatDateFull(h.pat_duzeltme.zaman))}">düzeltildi</span>` : "";
@@ -7284,6 +7435,50 @@ function onayPenceresi({ baslik, aciklama = "", liste = [], onayMetni = "Onayla"
     document.body.appendChild(ov);
     ov.querySelector('[data-onay="1"]').focus();
   });
+}
+
+// "Girilemedi": sebep (Süresi geçti — varsayılan / Diğer: kısa metin). Tek ya da toplu.
+async function hizGirilemediIsaretle(list) {
+  list = (list || []).filter((h) => h.fatura_durumu === "bekliyor");
+  if (!list.length) { toast("İşaretlenecek (girilmemiş) istem yok", true); return; }
+  const v = await formPenceresi({
+    baslik: list.length === 1 ? `${list[0].patoloji_no} — fatura girilemedi` : `${list.length} istem — fatura girilemedi`,
+    aciklama: "İstem Girilecekler'den çıkar, Girilemedi sekmesine geçer. Kim ve ne zaman kaydedilir; Geri al ile tekrar bekleyene döner.",
+    alanlar: [
+      { ad: "sebep", etiket: "Sebep", tip: "select", deger: "Süresi geçti", secenekler: [["Süresi geçti", "Süresi geçti"], ["Diğer", "Diğer"]] },
+      { ad: "metin", etiket: "Açıklama (Diğer için)", yer: "ör. hasta bilgisi eksik", uzunluk: 200 },
+    ],
+    onayMetni: "Girilemedi olarak işaretle",
+    kontrol: (x) => (x.sebep === "Diğer" && !x.metin ? "Diğer için kısa bir açıklama yazın" : null),
+  });
+  if (!v) return;
+  const sebep = v.sebep === "Diğer" ? v.metin : "Süresi geçti";
+  let tamam = [], hata = null;
+  try { tamam = await Api.faturaGirilemedi(list.map((h) => h.istem_id), sebep); } catch (e) { hata = e; tamam = (e && e.tamamlanan) || []; }
+  hizSecili = new Set();
+  await loadHizmetler();
+  if (hata) toast(`${tamam.length} istem işaretlendi — kalanlar işaretlenemedi${hata.message ? `: ${hata.message}` : ""}`, true);
+  else toast(`${tamam.length} istem Girilemedi olarak işaretlendi (${sebep})`);
+}
+async function hizGirilemediGeriAl(list) {
+  list = (list || []).filter((h) => h.fatura_durumu === "girilemedi");
+  const izinli = list.filter(canGirilemediGeriAl);
+  const yetkisiz = list.length - izinli.length;
+  if (!izinli.length) { toast(yetkisiz ? "Bu işareti yalnız işaretleyen kişi ya da yönetici geri alabilir" : "Geri alınacak istem yok", true); return; }
+  const onay = await onayPenceresi({
+    baslik: `${izinli.length} istem tekrar Girilecekler'e dönecek`,
+    aciklama: `Girilemedi işareti kaldırılır; geri alma kaydedilir.${yetkisiz ? ` ${yetkisiz} istem atlanacak (yalnız işaretleyen ya da yönetici).` : ""}`,
+    liste: izinli.map((h) => `${h.patoloji_no} — ${(h.girilemedi && h.girilemedi.sebep) || ""}`),
+    onayMetni: "Geri al", tekSutun: true,
+  });
+  if (!onay) return;
+  let tamam = [], hata = null;
+  try { tamam = await Api.faturaGirilemediGeriAl(izinli.map((h) => h.istem_id)); } catch (e) { hata = e; tamam = (e && e.tamamlanan) || []; }
+  hizSecili = new Set();
+  hizEskiler = hizEskiler.filter((h) => !tamam.includes(h.istem_id));
+  await loadHizmetler();
+  if (hata) toast(hata.code === "42501" ? "Geri alınamadı — yalnız işaretleyen kişi ya da yönetici" : `${tamam.length} geri alındı — kalanlar alınamadı`, true);
+  else toast(`${tamam.length} istem tekrar Girilecekler'de`);
 }
 
 async function markFatura(istemId) {
@@ -7754,6 +7949,8 @@ function ktSiralayici() {
 function ktDurumHTML(t) {
   if (t.birlesti_id) return `<span class="status pasif">Birleştirildi</span>`;
   return `<span class="status ${t.aktif !== false ? "aktif" : "pasif"}">${t.aktif !== false ? "Aktif" : "Gizli"}</span>`
+    + (t.hizmet_disi ? ` <span class="hizdisi-rozet" title="Hizmetler'de görünmez, faturalanmaz">Hizmet dışı</span>` : "")
+    + (t.adet_sorulur ? ` <span class="hizdisi-rozet adet" title="İstek Ver'de adet sorulur">Adet</span>` : "")
     + (KV3 && t.stok === "yok" ? ` <span class="stok-rozet" title="${esc(t.stok_aciklama || "")}">Stokta yok</span>` : "");
 }
 function katalogListeCiz() {
@@ -7849,7 +8046,7 @@ function ktAyniAdHedefte(t, hedef) {
 }
 
 // ---- Test bilgisi (herkes) + geçmiş ----
-const KT_ALAN = { eklendi: "Eklendi", ad: "Ad", klon: "Klon", kontrol: "Kontrol", aciklama: "Açıklama", es_adlar: "Eş adlar", aktif: "Durum", grup: "Grup", birlestirme: "Birleştirme", stok: "Stok", grup_kalem: "İstem kalemleri", eslestirme: "Eski kayıt eşleştirme", geri_yuklendi: "Geri yüklendi" };
+const KT_ALAN = { hizmet_disi: "Faturalama", adet_sorulur: "Adet", eklendi: "Eklendi", ad: "Ad", klon: "Klon", kontrol: "Kontrol", aciklama: "Açıklama", es_adlar: "Eş adlar", aktif: "Durum", grup: "Grup", birlestirme: "Birleştirme", stok: "Stok", grup_kalem: "İstem kalemleri", eslestirme: "Eski kayıt eşleştirme", geri_yuklendi: "Geri yüklendi" };
 function ktLogDeger(alan, v) {
   if (v === null || v === undefined || v === "") return "boş";
   if (alan === "aktif") return v === "true" || v === true ? "Aktif" : v === "false" || v === false ? "Gizli" : String(v);
@@ -8023,6 +8220,9 @@ function ktForm(existing, onDeger = null, kaydedilince = null) {
       ${KATALOG_YENI ? `
       <div class="m-sec"><p class="m-label">Açıklama / kullanım ${ops}— opsiyonel; katalogda ve İstek Ver'deki (i) balonunda görünür</span></p><textarea class="finput" id="tkAciklama" rows="3" maxlength="1000" placeholder="ör. Meme karsinomunda hormon reseptörü değerlendirmesi">${esc(existing ? existing.aciklama || "" : d.aciklama || "")}</textarea></div>
       <div class="m-sec"><p class="m-label">Eş adlar ${ops}— her satıra bir ad; aramada ve tekrar kontrolünde kullanılır</span></p><textarea class="finput" id="tkEsAd" rows="3" placeholder="ör. Östrojen reseptörü">${esc(existing ? (existing.es_adlar || []).join("\n") : (d.es_adlar || []).join("\n"))}</textarea></div>` : ""}
+      ${KATALOG.some((x) => "hizmet_disi" in x) ? `<div class="m-sec kt-kutular">
+        <label class="ilsk-anahtar"><input type="checkbox" id="tkHizmetDisi" ${(existing ? existing.hizmet_disi : d.hizmet_disi) ? "checked" : ""}> Hizmet/faturalama dışı ${ops}— Hizmetler'de görünmez, faturalanmaz</span></label>
+        <label class="ilsk-anahtar"><input type="checkbox" id="tkAdetSorulur" ${(existing ? existing.adet_sorulur : d.adet_sorulur) ? "checked" : ""}> Adet sorulur ${ops}— İstek Ver'de adet kutusu (1–20)</span></label></div>` : ""}
       ${existing ? `<div class="m-sec"><p class="m-label">Sıra ${ops}— İstek Ver'deki varsayılan sıra</span></p><input class="finput" id="tkSira" type="number" value="${existing.sira ?? 0}"></div>` : ""}
     </div>
     <div class="rail-foot">
@@ -8063,7 +8263,8 @@ function ktForm(existing, onDeger = null, kaydedilince = null) {
     try {
       let id = existing && existing.id;
       if (KATALOG_YENI) {
-        const r = await Api.katalogKaydet({ id, grup: g, ad, klon, kontrol, aciklama: $("#tkAciklama").value.trim(), es_adlar, sira, grupDegistir: grupDegisti });
+        const ek = $("#tkHizmetDisi") ? { hizmet_disi: $("#tkHizmetDisi").checked, adet_sorulur: $("#tkAdetSorulur").checked } : {};
+        const r = await Api.katalogKaydet({ id, grup: g, ad, klon, kontrol, aciklama: $("#tkAciklama").value.trim(), es_adlar, sira, grupDegistir: grupDegisti, ...ek });
         id = id || (r && r.id);
       } else if (existing) await Api.updateTestKatalogEntry(existing.id, { ad, klon, kontrol, sira });
       else await Api.createTestKatalogEntry({ grup: g, ad, klon, kontrol, sira: 0 });
@@ -9359,6 +9560,7 @@ async function loadIstatistik() {
       istTestSecili = null; istKisiSecili = null;
       el.innerHTML = istatistikV2HTML(v2);
       istOlaylariBagla(el);
+      istFaturaKartiYukle(bas, bit, seq);
       return;
     }
     IST = null;
@@ -9458,6 +9660,16 @@ function istExcel(id) {
 }
 
 // ---------------- Sayfa ----------------
+// "Fatura girilemedi" (fatura_girilemedi_sema.sql) — ayrı, hafif çağrı.
+async function istFaturaKartiYukle(bas, bit, seq) {
+  let f = null;
+  try { f = typeof Api.istatistikFatura === "function" ? await Api.istatistikFatura(bas, bit) : null; } catch (e) { f = null; }
+  const el = $("#istFaturaKart");
+  if (!f || !el || seq !== istSeq) return;
+  const sebep = (f.sebepler || []).map((x) => `${esc(x.sebep)}: ${istN(x.n)}`).join(" · ");
+  el.innerHTML = `<div class="k">Fatura girilemedi</div><div class="v">${istN(f.girilemedi)}</div><div class="a">faturalanacak ${istN(f.toplam)} istem içinde ${istOran(f.oran)}${sebep ? ` · ${sebep}` : ""}${f.bekliyor ? ` · ${istN(f.bekliyor)} bekliyor` : ""}</div>`;
+  el.classList.remove("hidden");
+}
 function istatistikV2HTML(s) {
   const o = s.ozet || {}, on = s.onceki || {}, tsl = s.teslim || {};
   const per = s.aralik?.periyot || istPeriyot;
@@ -9476,6 +9688,8 @@ function istatistikV2HTML(s) {
       ${kart("Tamamlanan", istN(o.tamamlanan), "aralıkta tamamlanan; bir kısmı önceki dönemde istenmiş olabilir", istDegisim(o.tamamlanan, on.tamamlanan))}
       ${kart("Ort. tamamlanma", fmtSure(o.ort_saat), o.medyan_saat != null ? `medyan ${fmtSure(o.medyan_saat)} · istem → tamamlama` : "istem → tamamlama", istDegisim(o.ort_saat, on.ort_saat, true))}
       ${kart("Şu an açık", istN(o.acik), "Bekleyen + İşlemde (bugün)")}
+      ${o.lam != null ? kart("Lam", istN(o.lam), `kalemlerin adetleri toplamı${Number(o.lam) > Number(o.kalem || 0) ? ` · ${istN(Number(o.lam) - Number(o.kalem || 0))} ek lam` : ""}`, istDegisim(o.lam, on.lam)) : ""}
+      <div class="ist-kart hidden" id="istFaturaKart"></div>
       ${o.kirmizi != null ? kart("Kırmızı kromojen", istN(o.kirmizi), `İHK kalemi${o.kalem ? ` · kalemlerin %${(Math.round((Number(o.kirmizi) / Number(o.kalem)) * 1000) / 10).toLocaleString("tr-TR")}` : ""}`, istDegisim(o.kirmizi, on.kirmizi)) : ""}
     </div>
     <div class="ist-kartlar ist-teslim-kartlar">

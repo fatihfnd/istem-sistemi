@@ -56,10 +56,11 @@ export interface Ozet {
   teslimBekleyen: number | null; // null: teslim kolonları yok (teslim_sema.sql çalışmadı)
 }
 
-const SUTUN_ISTEM = ["Patoloji No", "Kons. No", "İsteyen", "Uzman Adına", "Öncelik", "Not", "Tarih", "Kalem Sayısı", "Tekrar", "Fatura Durumu", "Fatura Giren", "Fatura Zamanı"];
+const FATURA_DURUM: Record<string, string> = { bekliyor: "Bekliyor", girildi: "Girildi", girilemedi: "Girilemedi" };
+const SUTUN_ISTEM = ["Patoloji No", "Kons. No", "İsteyen", "Uzman Adına", "Öncelik", "Not", "Tarih", "Kalem Sayısı", "Tekrar", "Fatura Durumu", "Fatura Girilemedi Sebebi", "Fatura Giren", "Fatura Zamanı"];
 // Sütun adları KUYRUK_EXPORT_COLS (app.js) ile aynı etiketler ("Teslim Alan",
 // "Teslim Zamanı" Durum'dan hemen sonra).
-const SUTUN_KALEM = ["Patoloji No", "Kons. No", "Blok", "Test", "Klon", "Kromojen", "Tip", "İsteyen", "Uzman Adına", "Tarih", "Öncelik", "Durum", "Teslim Alan", "Teslim Zamanı", "Tekrar", "Not", "Kalite Notu", "Cihaz", "Tekrar Kaynağı", "Son Güncelleme", "Düzeltildi"];
+const SUTUN_KALEM = ["Patoloji No", "Kons. No", "Blok", "Test", "Klon", "Kromojen", "Adet", "Tip", "İsteyen", "Uzman Adına", "Tarih", "Öncelik", "Durum", "Teslim Alan", "Teslim Zamanı", "Tekrar", "Not", "Kalite Notu", "Cihaz", "Tekrar Kaynağı", "Son Güncelleme", "Düzeltildi"];
 const SUTUN_DUZ = ["Zaman", "Patoloji No (güncel)", "Alan", "Eski", "Yeni", "Kalem", "Düzelten"];
 
 // "Düzeltildi" sütunu — uygulamadaki duzeltmeOzeti ile aynı biçim:
@@ -122,7 +123,9 @@ export function okunabilirSayfalar(v: YedekVerisi) {
       "Tarih": tarihSaat(i.created_at),
       "Kalem Sayısı": s.n,
       "Tekrar": s.n > 0 && s.tekrar === s.n ? "Evet" : "",
-      "Fatura Durumu": i.fatura_girildi ? "Girildi" : "Girilmedi",
+      // fatura_girilemedi_sema.sql: bekliyor / girildi / girilemedi (eski şemada yalnız fatura_girildi)
+      "Fatura Durumu": FATURA_DURUM[i.fatura_durumu] ?? (i.fatura_girildi ? "Girildi" : "Bekliyor"),
+      "Fatura Girilemedi Sebebi": i.fatura_durumu === "girilemedi" ? (i.fatura_girilemedi_sebep ?? "Süresi geçti") : "",
       "Fatura Giren": ad(i.fatura_giren_id),
       "Fatura Zamanı": tarihSaat(i.fatura_zamani),
     };
@@ -135,6 +138,7 @@ export function okunabilirSayfalar(v: YedekVerisi) {
     "Test": r.test_adi ?? "",
     "Klon": r.klon ?? "",
     "Kromojen": r.kromojen === "kirmizi" ? "Kırmızı" : r.kromojen === "dab" ? "DAB" : "",
+    "Adet": r.adet ?? 1,
     "Tip": tip.get(r.grup) ?? "Diğer",
     "İsteyen": r.isteyen_adi ?? "",
     "Uzman Adına": r.uzman_adi ?? "",
