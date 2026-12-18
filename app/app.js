@@ -732,6 +732,7 @@ async function initApp(user) {
   KV3 = kv3R.status === "fulfilled" && kv3R.value === true;
   TALEPLER = []; talepIlk = true;
   if (KV3) talepSayisiTazele();
+  if (isAdmin()) setTimeout(() => yedekKayitYukle(), 1500); // yedek_kayit_sema.sql: başarısız yedek şeridi
   yetkileriUygula(yetkiR.status === "fulfilled" ? yetkiR.value : null);
   applyRoleUI();
   AYARLAR = ayarR.status === "fulfilled" ? ayarR.value : {};
@@ -9379,6 +9380,7 @@ const YEDEK_TURLERI = [
 ];
 let yedekTurFiltre = "hepsi";
 function yedekTuru(ad) {
+  if (String(ad).startsWith("gunluk/")) return "gunluk"; // yedek_kayit_sema.sql: gunluk/<tarih>/...
   const t = YEDEK_TURLERI.find(([, , onek]) => String(ad).startsWith(onek));
   return t ? t[0] : "diger";
 }
@@ -9390,14 +9392,83 @@ function renderYedeklerPage() {
       <div class="sub">Günlük ham veri yedeği her gece 02:00'de; haftalık özet Pazartesi, aylık özet ayın 1'inde 05:00'te (Türkiye saati).</div>
       <div class="spacer"></div>
     </div>
+    <section class="yk-durum" id="yedekDurum"><div class="yk-bas"><div class="m-label">Son 14 gece</div><div class="grow"></div>
+      <button type="button" class="btn-primary btn-sm" id="yedekSimdiBtn" title="Günlük yedeği şimdi al (e-posta da gönderilir)">Şimdi yedek al</button></div>
+      <div id="yedekDurumIc" class="yk-ic"><div class="dy-bos">Yükleniyor…</div></div></section>
     <div class="barrow"><div class="tabs" id="yedekTabs"></div></div>
     <div class="devlist" id="yedekList"></div>`;
+  $("#yedekSimdiBtn").addEventListener("click", yedekSimdiAl);
   $("#yedekTabs").addEventListener("click", (e) => {
     const b = e.target.closest("[data-yt]"); if (!b) return;
     yedekTurFiltre = b.dataset.yt;
     renderYedekList();
   });
   loadYedekler();
+  yedekKayitYukle();
+}
+
+// ---- Yedek çalışma kayıtları (yedek_kayit_sema.sql) ----
+let YEDEK_KAYIT = null;
+const YK_DURUM = { basarili: ["Başarılı", "iyi"], kismi: ["Kısmi", "uyari"], hata: ["Hata", "kotu"], basladi: ["Sürüyor…", "uyari"] };
+function yedekDurumCiz() {
+  const el = $("#yedekDurumIc"); if (!el) return;
+  if (YEDEK_KAYIT === null) { el.innerHTML = `<div class="dy-bos">Çalışma kayıtları yok — yedek_kayit_sema.sql çalıştırıldı mı?</div>`; return; }
+  const sinir = Date.now() - 14 * 86400000;
+  const l = YEDEK_KAYIT.filter((k) => new Date(k.baslangic).getTime() >= sinir);
+  if (!l.length) { el.innerHTML = `<div class="dy-bos">Son 14 günde kayıt yok.</div>`; return; }
+  el.innerHTML = `<table class="yk-tablo"><thead><tr><th>Zaman</th><th>Tetik</th><th>Durum</th><th>Süre</th><th>Boyut</th><th>E-posta</th><th>Bellek</th><th>Ayrıntı</th></tr></thead><tbody>${l.map((k) => {
+    const [ad, tur] = YK_DURUM[k.durum] || [k.durum, ""];
+    const dosya = Array.isArray(k.dosyalar) ? k.dosyalar.length : 0;
+    const ayr = k.hata || (dosya ? `${dosya} dosya${k.silinen && k.silinen.length ? ` · ${k.silinen.length} eski dosya silindi` : ""}` : "");
+    return `<tr><td>${formatDT(k.baslangic)}</td><td>${{ cron: "Gece", elle: "Elle", bekci: "Bekçi" }[k.tetik] || esc(k.tetik)}</td>
+      <td><b class="ss-deger ss-${tur}">${ad}</b></td><td>${k.sure_ms != null ? `${Math.round(k.sure_ms / 1000)} sn` : "—"}</td>
+      <td>${k.toplam_bayt ? formatBytes(k.toplam_bayt) : "—"}</td>
+      <td>${k.eposta === "ok" ? `✓${k.ek_bayt ? ` (${formatBytes(k.ek_bayt)} ek)` : ""}` : k.eposta ? `<span class="ss-kotu" title="${esc(k.eposta)}">✕</span>` : "—"}</td>
+      <td>${k.bellek_mb ? `${k.bellek_mb} MB` : "—"}</td><td class="yk-ayr" title="${esc(ayr)}">${esc(ayr)}</td></tr>`;
+  }).join("")}</tbody></table>`;
+}
+async function yedekKayitYukle() {
+  try { YEDEK_KAYIT = await Api.yedekKayitlari(40); } catch (e) { YEDEK_KAYIT = null; }
+  yedekDurumCiz();
+  yedekUyariGuncelle();
+}
+async function yedekSimdiAl() {
+  const b = $("#yedekSimdiBtn"); if (!b || b.disabled) return;
+  if (!(await onayPenceresi({ baslik: "Yedek şimdi alınsın mı?", aciklama: "Tüm geçmiş (CSV) ve son 90 gün (Excel) hazırlanır, Storage'a yazılır ve e-postayla gönderilir. Yarım dakika kadar sürebilir.", onayMetni: "Yedek al" }))) return;
+  b.disabled = true; b.textContent = "Yedek alınıyor…";
+  try {
+    const r = await Api.yedekSimdiAl();
+    if (r && r.ok) toast(`Yedek alındı: ${(r.dosyalar || []).length} dosya, ${formatBytes(r.toplam)} · e-posta gönderildi`);
+    else toast(`Yedek ${r && r.durum === "kismi" ? "kısmen alındı" : "alınamadı"}: ${(r && (r.hata || [r.depolama !== "ok" ? r.depolama : "", r.eposta !== "ok" ? r.eposta : ""].filter(Boolean).join(" · "))) || "bilinmeyen hata"}`, true);
+  } catch (e) {
+    toast("Yedek alınamadı", true);
+  } finally {
+    b.disabled = false; b.textContent = "Şimdi yedek al";
+    await Promise.all([yedekKayitYukle(), loadYedekler()]);
+  }
+}
+// Yöneticiye kırmızı şerit: son 26 saatte başarılı (ya da kısmi) günlük
+// yedek yoksa ya da son çalışma hata verdiyse. Oturumda kapatılabilir.
+let yedekUyariKapali = false;
+function yedekUyariGuncelle() {
+  let el = $("#yedekUyari");
+  const l = YEDEK_KAYIT || [];
+  const iyi = l.find((k) => k.tur === "gunluk" && (k.durum === "basarili" || k.durum === "kismi"));
+  const son = l.find((k) => k.tur === "gunluk" && k.durum !== "basladi");
+  const sorun = isAdmin() && YEDEK_KAYIT !== null && !yedekUyariKapali
+    && (!iyi || Date.now() - new Date(iyi.baslangic).getTime() > 26 * 3600000 || (son && son.durum === "hata"));
+  if (!sorun) { if (el) el.remove(); return; }
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "yedekUyari"; el.className = "yedek-uyari"; el.setAttribute("role", "alert");
+    document.body.appendChild(el);
+    el.addEventListener("click", (e) => {
+      if (e.target.closest("[data-yu-kapat]")) { yedekUyariKapali = true; el.remove(); return; }
+      if (e.target.closest("[data-yu-git]")) { el.remove(); yedekUyariKapali = true; navigate("yedekler"); }
+    });
+  }
+  const neden = son && son.durum === "hata" ? (son.hata || "hata") : "son 26 saatte başarılı yedek yok";
+  el.innerHTML = `<span><b>Günlük yedek alınamadı</b> — ${esc(String(neden).slice(0, 140))}</span><button type="button" class="linkbtn" data-yu-git>Yedekler</button><button type="button" class="eh-x" data-yu-kapat aria-label="Kapat">×</button>`;
 }
 
 async function loadYedekler() {

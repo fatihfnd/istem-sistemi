@@ -1726,3 +1726,16 @@ html[data-mod="koyu"] .ks-seg button[data-krom-tum="kirmizi"].on{background:#3b1
 .hiz-girilemedi b{font-weight:700}
 tr.hiz-daha td{text-align:center;padding:10px;background:var(--bg-2, transparent)}
 .hiz-daha-not{margin-left:8px;font-size:12px;color:var(--ink-3)}
+
+/* ---- Günlük yedek kayıtları (yedek_kayit_sema.sql) ---- */
+.yk-durum{margin:0 0 14px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--card)}
+.yk-bas{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.yk-ic{overflow-x:auto}
+.yk-tablo{width:100%;border-collapse:collapse;font-size:12.5px}
+.yk-tablo th{text-align:left;font-weight:600;color:var(--ink-3);padding:5px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+.yk-tablo td{padding:5px 8px;border-bottom:1px solid var(--line-2, var(--line));white-space:nowrap}
+.yk-tablo td.yk-ayr{white-space:normal;max-width:340px;color:var(--ink-2)}
+.ss-kotu{color:var(--kritik-i);font-weight:700}
+.yedek-uyari{position:fixed;left:50%;transform:translateX(-50%);top:10px;z-index:900;display:flex;align-items:center;gap:10px;max-width:min(760px,calc(100vw - 24px));padding:9px 12px;border-radius:10px;background:color-mix(in srgb, var(--kritik-i) 12%, var(--card));border:1px solid var(--kritik-i);color:var(--ink);font-size:13px;box-shadow:0 6px 20px rgba(0,0,0,.18)}
+.yedek-uyari b{color:var(--kritik-i)}
+.yedek-uyari .eh-x{background:none;border:0;font-size:18px;line-height:1;color:var(--ink-3);cursor:pointer}

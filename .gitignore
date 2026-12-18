@@ -1,0 +1,12 @@
+# Yedek verisi ve test çıktıları ASLA repoya girmez (Netlify yalnız app/ yayınlar;
+# yine de app/ altında da engellenir).
+*.xlsx
+*.xls
+*.csv
+*.csv.gz
+*.gz
+yedek_cikti/
+test_cikti/
+**/yedek_cikti/
+node_modules/
+.DS_Store

@@ -1104,8 +1104,41 @@
           .list("", { limit: 100, offset: hepsi.length, sortBy: { column: "created_at", order: "desc" } });
         must(data, error);
         hepsi.push(...data);
-        if (data.length < 100) return hepsi.filter((f) => f.id);
+        if (data.length < 100) break;
       }
+      // yedek_kayit_sema.sql: günlük yedekler gunluk/<tarih>/ klasörlerinde
+      // (son 90 gün xlsx + tüm geçmiş CSV.gz). Klasör başına dosyalar.
+      const dosyalar = hepsi.filter((f) => f.id);
+      if (hepsi.some((f) => !f.id && f.name === "gunluk")) {
+        const { data: kl, error: e1 } = await client.storage.from("yedekler").list("gunluk", { limit: 100, sortBy: { column: "name", order: "desc" } });
+        must(kl, e1);
+        for (const k of (kl || []).filter((x) => !x.id).slice(0, 40)) {
+          const { data: ic, error: e2 } = await client.storage.from("yedekler").list(`gunluk/${k.name}`, { limit: 100 });
+          must(ic, e2);
+          (ic || []).filter((f) => f.id).forEach((f) => dosyalar.push({ ...f, name: `gunluk/${k.name}/${f.name}` }));
+        }
+      }
+      return dosyalar.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+    },
+    // Son N çalışmanın sonucu (yedek_kayit_sema.sql; yalnız yönetici okur).
+    // Tablo yoksa null.
+    async yedekKayitlari(n = 30) {
+      const { data, error } = await client.from("yedek_kayitlari")
+        .select("id,tur,tetik,tetikleyen_id,baslangic,bitis,durum,sure_ms,dosyalar,toplam_bayt,ek_bayt,depolama,eposta,eposta_yanit,silinen,bellek_mb,hata")
+        .order("baslangic", { ascending: false }).limit(n);
+      if (error) { if (error.code === "42P01" || error.code === "PGRST205" || /does not exist|could not find the table/i.test(String(error.message || ""))) return null; throw error; }
+      return data;
+    },
+    // Yönetici: yedeği hemen al (daily-backup, kullanıcının oturumuyla; ~20-60 sn).
+    async yedekSimdiAl() {
+      const { data, error } = await client.functions.invoke("daily-backup", { body: { tetik: "elle" } });
+      if (error) {
+        if (error.context && typeof error.context.json === "function") {
+          try { return await error.context.json(); } catch (e) { /* gövde JSON değil */ }
+        }
+        return { ok: false, hata: error.message || String(error) };
+      }
+      return data;
     },
 
     // Bucket private olduğu için doğrudan link çalışmaz — kısa ömürlü

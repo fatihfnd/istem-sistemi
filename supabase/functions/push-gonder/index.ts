@@ -526,6 +526,24 @@ Deno.serve(async (req: Request) => {
       return json({ ok: true, ...r });
     }
 
+    // ---- yedek_bekci() (yedek_kayit_sema.sql): günlük yedek başarısız → yöneticiler ----
+    if (Array.isArray(govde.yedek_hata)) {
+      if (!servisMi) return json({ ok: false, hata: "yetkisiz" }, 403);
+      const { data: kayitlar } = await db.from("yedek_kayitlari").select("id,tur,durum,baslangic,hata").in("id", govde.yedek_hata);
+      const { data: yoneticiler } = await db.from("kullanicilar").select("id").eq("is_admin", true).eq("aktif", true);
+      const ids = (yoneticiler ?? []).map((k: { id: string }) => k.id);
+      const { data: abonelikler } = ids.length ? await db.from("push_abonelikleri").select("id,endpoint,keys").in("kullanici_id", ids) : { data: [] };
+      if (!abonelikler?.length || !kayitlar?.length) return json({ ok: true, gonderilen: 0, silinen: 0, hatalar: [] });
+      const vapid = await anahtarlariOku(db);
+      if (!vapid) throw new Error("VAPID anahtarı yok");
+      const k = kayitlar.sort((a: { id: number }, b: { id: number }) => b.id - a.id)[0];
+      const zaman = new Date(k.baslangic).toLocaleString("tr-TR", { timeZone: "Europe/Istanbul", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+      const body = `${k.durum === "kismi" ? "Yedek kısmen alındı" : "Yedek alınamadı"} (${zaman}): ${String(k.hata || "").slice(0, 120)} — Yönetim > Yedekler`;
+      const r = await topluGonder(db, vapid, abonelikler.map((ab: Abonelik) => ({ ab, acil: true, yuk: { title: "Günlük yedek sorunu", body, tag: "istem-yedek", url: "./" } })));
+      console.log(`[push-gonder] yedek_hata ${govde.yedek_hata} gonderilen=${r.gonderilen} silinen=${r.silinen}`);
+      return json({ ok: true, ...r });
+    }
+
     // ---- trigger: yeni istem ----
     if (govde.istem_id) {
       if (!servisMi) return json({ ok: false, hata: "yetkisiz" }, 403);
