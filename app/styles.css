@@ -1788,3 +1788,10 @@ tr.hiz-daha td{text-align:center;padding:10px;background:var(--bg-2, transparent
 .ist-stok td[rowspan]{font-weight:600;vertical-align:top}
 .ist-stok-top td{font-weight:700;border-bottom:1px solid var(--line)}
 @media (max-width:700px){.stk-islem{white-space:normal}.stk-islem .btn-sm{margin:2px 0 2px 4px}}
+.stok-ice{max-width:860px;width:calc(100vw - 32px)}
+.stok-ice .si-dosya{cursor:pointer;display:inline-flex;align-items:center}
+.si-onizleme{max-height:55vh;overflow:auto;margin:10px 0}
+.si-onizleme .m-label{margin:12px 0 4px}
+.si-ozet{display:flex;flex-wrap:wrap;gap:6px}
+.si-say{padding:2px 8px;border-radius:6px;border:1px solid var(--line);font-size:12px;font-weight:600}
+.si-say.iyi{color:var(--green-i);border-color:var(--green-i)} .si-say.uyari{color:var(--amber-i);border-color:var(--amber-i)} .si-say.kotu{color:var(--kritik-i);border-color:var(--kritik-i)}

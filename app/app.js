@@ -10576,6 +10576,7 @@ let stokAboneSayisi = null; // immün şeridi: bu kullanıcının push aboneliğ
 const stokYonetebilir = () => isAdmin() || benimEkip() === "immun";
 const STOK_DURUM_AD = { yesil: "Yeterli", sari: "Azalıyor", kirmizi: "Yok", girilmedi: "Stok girilmedi", kapali: "Takip kapalı" };
 const mlFmt = (v) => (v == null ? "—" : Number(v).toLocaleString("tr-TR", { maximumFractionDigits: 2 }));
+const tbFmt = (v) => (v == null ? "—" : Number(v).toLocaleString("tr-TR", { maximumFractionDigits: 4 })); // test başı (konsantrede 0,002)
 const sayiOku = (x) => { const t = String(x ?? "").replace(/\s/g, "").replace(",", "."); return t === "" ? null : Number(t); };
 
 async function stokYukle() {
@@ -10633,6 +10634,7 @@ function renderStokPage() {
       <h1>İHK Stok</h1>
       <div class="sub">Depodaki (cihaz dışı) stok. Kalem İşleme alınınca adet × test başı mL düşülür, geri alınınca iade edilir.${yon ? "" : " Değişiklik: yönetici ve immün ekibi."}</div>
       <div class="spacer"></div>
+      ${yon ? `<button class="btn-ghost btn-sm" id="stokIceBtn" title="Şablonu indirip doldurun; tüm testlerin stoku tek seferde kurulur">Excel'den içe aktar</button>` : ""}
       <button class="btn-ghost btn-sm" id="stokIhtiyacBtn" title="Son 90 günün tüketim hızıyla önümüzdeki 90 günün ihtiyacı">90 gün ihtiyacı (Excel)</button>
       <button class="btn-ghost btn-sm" id="stokYenile">Yenile</button>
     </div>
@@ -10654,6 +10656,7 @@ function renderStokPage() {
   $("#stokAra").addEventListener("input", (e) => { stokArama = e.target.value; stokListeCiz(); });
   $("#stokYenile").addEventListener("click", async () => { await stokYukle(); stokListeCiz(); });
   $("#stokIhtiyacBtn").addEventListener("click", stokIhtiyacExcel);
+  if ($("#stokIceBtn")) $("#stokIceBtn").addEventListener("click", stokIceAktarPenceresi);
   $("#stokListe").addEventListener("click", stokListeTik);
   stokYukle().then(stokListeCiz);
 }
@@ -10686,7 +10689,7 @@ function stokListeCiz() {
       const sktCls = r.skt && r.skt < bugun ? " skt-gecti" : r.skt && r.skt <= ay ? " skt-yakin" : "";
       return `<tr data-st="${r.test_id}" class="stk-${r.durum}">
         <td class="stk-ad"><span class="stok-nokta ${r.durum}" aria-hidden="true"></span><b>${esc(r.ad)}</b>${r.durum !== "yesil" ? ` <span class="stk-rozet ${r.durum}">${STOK_DURUM_AD[r.durum]}</span>` : ""}
-          ${r.takip ? `<div class="stk-alt">test başı ${r.test_basi_ml != null ? `${mlFmt(r.test_basi_ml)} mL` : `<b class="stk-eksik">girilmedi — düşüm yapılmaz</b>`} · uyarı %${r.uyari_yuzde}</div>` : ""}</td>
+          ${r.takip ? `<div class="stk-alt">test başı ${r.test_basi_ml != null ? `${tbFmt(r.test_basi_ml)} mL` : `<b class="stk-eksik">girilmedi — düşüm yapılmaz</b>`} · uyarı %${r.uyari_yuzde}</div>` : ""}</td>
         <td class="sy">${veri ? mlFmt(r.stok_ml) : "—"}</td>
         <td class="sy">${veri && r.test_sayisi != null ? `≈ ${r.test_sayisi.toLocaleString("tr-TR")}` : "—"}</td>
         <td class="sy">${veri && r.yuzde != null ? `<span class="stk-bar"><i style="width:${Math.max(0, Math.min(100, Number(r.yuzde)))}%"></i></span> %${Math.round(Number(r.yuzde))}` : "—"}</td>
@@ -10815,6 +10818,138 @@ async function stokIhtiyacExcel() {
     { label: "SKT", value: (r) => r.skt || "" },
   ], "stok_ihtiyac_90gun");
 }
+
+// ---- Excel'den içe aktar (stok_ice_aktar_sema.sql): toplu "ilk sayım" ----
+// Uyarı / duyuru / bildirim üretmez. Şablonda katalogdaki tüm İHK testleri.
+const SI_KOL = { id: "Test ID (değiştirmeyin)", ad: "Test", tb: "Test başı mL", hacim: "Lam başı µL (konsantre)", dil: "Dilüsyon 1:N (konsantre)", ml: "Mevcut stok mL", skt: "SKT (GG.AA.YYYY)", yz: "Uyarı %" };
+function stokSablonIndir() {
+  const l = (STOK || []).filter((r) => r.grup === "ihc").slice().sort((a, b) => String(a.ad).localeCompare(String(b.ad), "tr"));
+  const tarih = (d) => (d ? d.split("-").reverse().join(".") : "");
+  const rows = l.map((r) => ({
+    [SI_KOL.id]: r.test_id, [SI_KOL.ad]: r.ad, [SI_KOL.tb]: r.test_basi_ml != null ? Number(r.test_basi_ml) : "",
+    [SI_KOL.hacim]: "", [SI_KOL.dil]: "", [SI_KOL.ml]: r.stok_ml != null ? Number(r.stok_ml) : "",
+    [SI_KOL.skt]: tarih(r.skt), [SI_KOL.yz]: r.uyari_yuzde ?? 20,
+  }));
+  const ws = XLSX.utils.json_to_sheet(rows);
+  ws["!cols"] = [{ wch: 38 }, { wch: 22 }, { wch: 12 }, { wch: 20 }, { wch: 20 }, { wch: 15 }, { wch: 17 }, { wch: 9 }];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "Stok");
+  XLSX.writeFile(wb, `stok_sablon_${new Date().toISOString().slice(0, 10)}.xlsx`);
+}
+const siSayi = (v) => {
+  if (v === null || v === undefined || v === "") return null;
+  if (typeof v === "number") return v;
+  const t = String(v).trim().replace(/\s/g, "").replace(",", ".");
+  return t === "" ? null : Number(t);
+};
+// SKT: Excel tarih seri no, Date, "GG.AA.YYYY" / "G.A.YY" ya da "YYYY-AA-GG" → "YYYY-AA-GG"
+function siTarih(v) {
+  if (v === null || v === undefined || v === "") return { d: null };
+  let y, m, g;
+  if (v instanceof Date) { y = v.getFullYear(); m = v.getMonth() + 1; g = v.getDate(); }
+  else if (typeof v === "number") { const d = new Date(Math.round((v - 25569) * 86400000)); y = d.getUTCFullYear(); m = d.getUTCMonth() + 1; g = d.getUTCDate(); }
+  else {
+    const t = String(v).trim();
+    let x = t.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{2}|\d{4})$/);
+    if (x) { g = +x[1]; m = +x[2]; y = +x[3] < 100 ? 2000 + +x[3] : +x[3]; }
+    else if ((x = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/))) { y = +x[1]; m = +x[2]; g = +x[3]; }
+    else return { hata: `SKT okunamadı: “${t}”` };
+  }
+  const d = new Date(Date.UTC(y, m - 1, g));
+  if (!(y >= 2000 && y <= 2100) || d.getUTCMonth() !== m - 1 || d.getUTCDate() !== g) return { hata: "SKT geçersiz tarih" };
+  return { d: `${y}-${String(m).padStart(2, "0")}-${String(g).padStart(2, "0")}` };
+}
+// m: dizi dizisi (ilk satır başlık). Dönen: {eslesen, eslesmeyen, hatali, bos}
+function stokIceAktarCozumle(m) {
+  const sonuc = { eslesen: [], eslesmeyen: [], hatali: [], bos: 0 };
+  if (!m || !m.length) return sonuc;
+  const norm = (x) => String(x ?? "").toLocaleLowerCase("tr").replace(/\s+/g, " ").trim();
+  const bas = m[0].map((x) => String(x ?? "").toLowerCase().replace(/\s+/g, " ").trim()); // "ID" → "id" (tr yerelinde "ıd" olur)
+  const kol = (anah) => bas.findIndex((h) => anah.some((a) => h.startsWith(a)));
+  const K = { id: kol(["test id"]), ad: kol(["test adı", "test"]), tb: kol(["test başı"]), hacim: kol(["lam başı"]), dil: kol(["dilüsyon"]), ml: kol(["mevcut stok", "stok"]), skt: kol(["skt", "son kullanma"]), yz: kol(["uyarı"]) };
+  if (K.ad === K.id) K.ad = bas.findIndex((h, i) => i !== K.id && h.startsWith("test"));
+  const ozet = new Map((STOK || []).map((r) => [r.test_id, r]));
+  const adla = new Map();
+  (KATALOG || []).filter((t) => t.aktif !== false && !t.birlesti_id).forEach((t) => {
+    [t.ad, ...(t.es_adlar || [])].forEach((a) => { const k = norm(a); if (!adla.has(k) || t.grup === "ihc") adla.set(k, t); });
+  });
+  const gorulen = new Set();
+  const al = (r, k) => (k >= 0 ? r[k] : "");
+  for (let i = 1; i < m.length; i++) {
+    const r = m[i] || [], satir = i + 1;
+    const ad = String(al(r, K.ad) ?? "").trim(), id = String(al(r, K.id) ?? "").trim();
+    const ham = { tb: al(r, K.tb), hacim: al(r, K.hacim), dil: al(r, K.dil), ml: al(r, K.ml), skt: al(r, K.skt), yz: al(r, K.yz) };
+    if ([ham.tb, ham.hacim, ham.dil, ham.ml].every((v) => v === "" || v == null)) { if (ad || id) sonuc.bos++; continue; }
+    const t = (id && (KATALOG || []).find((x) => x.id === id && !x.birlesti_id)) || (ad && adla.get(norm(ad))) || null;
+    if (!t) { sonuc.eslesmeyen.push({ satir, ad: ad || id }); continue; }
+    const hatalar = [];
+    let tb = siSayi(ham.tb);
+    const hacim = siSayi(ham.hacim), dil = siSayi(ham.dil);
+    if (tb === null && hacim !== null && dil !== null && dil > 0) tb = Math.round((hacim / 1000 / dil) * 10000) / 10000;
+    if (tb === null || !Number.isFinite(tb) || tb <= 0) hatalar.push("test başı mL yok ya da geçersiz (doğrudan ya da µL + dilüsyon)");
+    const ml = siSayi(ham.ml);
+    if (ml === null || !Number.isFinite(ml) || ml < 0) hatalar.push("mevcut stok mL yok ya da geçersiz");
+    const yz = siSayi(ham.yz) ?? 20;
+    if (!Number.isInteger(yz) || yz < 1 || yz > 90) hatalar.push("uyarı % 1–90 arası tam sayı olmalı");
+    const skt = siTarih(ham.skt);
+    if (skt.hata) hatalar.push(skt.hata);
+    if (gorulen.has(t.id)) hatalar.push("aynı test dosyada birden çok kez");
+    gorulen.add(t.id);
+    if (hatalar.length) { sonuc.hatali.push({ satir, ad: t.ad, hata: hatalar.join("; ") }); continue; }
+    const o = ozet.get(t.id);
+    sonuc.eslesen.push({ satir, test_id: t.id, ad: t.ad, test_basi_ml: tb, stok_ml: ml, skt: skt.d, uyari_yuzde: yz,
+      onceki: o && o.stok_ml != null ? Number(o.stok_ml) : null, stokYok: t.stok === "yok" });
+  }
+  return sonuc;
+}
+async function stokIceAktarPenceresi() {
+  const ov = document.createElement("div");
+  ov.className = "onay-ov";
+  ov.innerHTML = `<div class="onay-kutu stok-ice" role="dialog" aria-modal="true" aria-labelledby="siBaslik">
+      <h3 id="siBaslik">Excel'den içe aktar — ilk sayım</h3>
+      <p class="onay-aciklama">1) Şablonu indirin: katalogdaki tüm İHK testleri listelidir. 2) Doldurduğunuz satırlar için stok takibi açılır, sayılan miktar “ilk sayım” olarak kaydedilir. Boş bırakılan satırlar atlanır. Bu yükleme <b>hiçbir uyarı, duyuru ya da bildirim</b> üretmez.</p>
+      <div class="btnrow"><button type="button" class="btn-ghost btn-sm" id="siSablon">Şablonu indir</button>
+        <label class="btn-ghost btn-sm si-dosya">Dosya seç…<input type="file" id="siDosya" accept=".xlsx,.xls,.csv" hidden></label></div>
+      <div class="si-onizleme" id="siOnizleme"></div>
+      <div class="onay-btns"><button type="button" class="btn-ghost" data-si-x>Vazgeç</button><button type="button" class="btn-primary" id="siOnay" disabled>İçe aktar</button></div>
+    </div>`;
+  const kapat = () => { document.removeEventListener("keydown", tus, true); ov.remove(); };
+  const tus = (e) => { if (e.key === "Escape") { e.preventDefault(); kapat(); } };
+  ov.addEventListener("click", (e) => { if (e.target === ov || e.target.closest("[data-si-x]")) kapat(); });
+  document.addEventListener("keydown", tus, true);
+  document.body.appendChild(ov);
+  if (!STOK) await stokYukle();
+  let c = null;
+  ov.querySelector("#siSablon").onclick = stokSablonIndir;
+  ov.querySelector("#siDosya").onchange = async (e) => {
+    const f = e.target.files && e.target.files[0]; if (!f) return;
+    const el = ov.querySelector("#siOnizleme");
+    try {
+      const wb = XLSX.read(await f.arrayBuffer(), { type: "array", cellDates: true });
+      const m = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: "" });
+      c = stokIceAktarCozumle(m);
+    } catch (x) { el.innerHTML = `<div class="dy-bos">Dosya okunamadı.</div>`; return; }
+    const tablo = (bas, satirlar) => `<table class="stok-tablo si-tablo"><thead><tr>${bas.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${satirlar.join("")}</tbody></table>`;
+    el.innerHTML = `<div class="si-ozet"><span class="si-say iyi">Eşleşen ${c.eslesen.length}</span><span class="si-say${c.eslesmeyen.length ? " uyari" : ""}">Eşleşmeyen ${c.eslesmeyen.length}</span><span class="si-say${c.hatali.length ? " kotu" : ""}">Hatalı ${c.hatali.length}</span><span class="si-say">Boş (atlandı) ${c.bos}</span></div>
+      ${c.hatali.length ? `<div class="m-label">Hatalı satırlar — aktarılmaz</div>${tablo(["Satır", "Test", "Sorun"], c.hatali.map((h) => `<tr><td>${h.satir}</td><td>${esc(h.ad)}</td><td class="stk-eksik">${esc(h.hata)}</td></tr>`))}` : ""}
+      ${c.eslesmeyen.length ? `<div class="m-label">Katalogda bulunamayan — aktarılmaz</div>${tablo(["Satır", "Dosyadaki ad"], c.eslesmeyen.map((h) => `<tr><td>${h.satir}</td><td>${esc(h.ad)}</td></tr>`))}` : ""}
+      ${c.eslesen.length ? `<div class="m-label">Aktarılacak</div>${tablo(["Test", "Test başı mL", "Stok mL", "≈ Test", "SKT", "Uyarı %", ""], c.eslesen.map((h) => `<tr><td>${esc(h.ad)}</td><td class="sy">${tbFmt(h.test_basi_ml)}</td><td class="sy">${mlFmt(h.stok_ml)}</td><td class="sy">≈ ${Math.floor(h.stok_ml / h.test_basi_ml).toLocaleString("tr-TR")}</td><td>${h.skt ? esc(h.skt.split("-").reverse().join(".")) : "—"}</td><td class="sy">%${h.uyari_yuzde}</td><td class="stk-alt">${h.onceki != null ? `mevcut ${mlFmt(h.onceki)} mL → sayım` : "yeni"}${h.stokYok ? " · katalogda “Stokta yok” (değişmez)" : ""}</td></tr>`))}` : ""}`;
+    const b = ov.querySelector("#siOnay");
+    b.disabled = !c.eslesen.length;
+    b.textContent = c.eslesen.length ? `İçe aktar (${c.eslesen.length} test)` : "İçe aktar";
+  };
+  ov.querySelector("#siOnay").onclick = async (e) => {
+    if (!c || !c.eslesen.length) return;
+    e.target.disabled = true;
+    try {
+      const s = await Api.stokIceAktar(c.eslesen.map((h) => ({ test_id: h.test_id, test_basi_ml: h.test_basi_ml, stok_ml: h.stok_ml, skt: h.skt, uyari_yuzde: h.uyari_yuzde })));
+      toast(`${c.eslesen.length} test içe aktarıldı (${s && s.giris || 0} ilk sayım, ${s && s.duzeltme || 0} sayım düzeltmesi)`);
+      kapat();
+    } catch (x) { toast(stokHata(x, "İçe aktarılamadı"), true); e.target.disabled = false; return; }
+    await stokYukle(); stokListeCiz();
+  };
+}
+
 // İstatistikler: aylık stok tüketimi (mL ve test) + 90 gün ihtiyacı.
 async function istStokBlokYukle(bas, bit, seq) {
   if (typeof Api.stokAylik !== "function") return;

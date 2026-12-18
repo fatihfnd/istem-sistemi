@@ -2062,6 +2062,12 @@
       if (error) throw error;
       return (data || []).map((h) => ({ ...h, yapan_adi: h.yapan ? h.yapan.ad_soyad : null }));
     },
+    // stok_ice_aktar_sema.sql — Excel'den ilk sayım: [{test_id, test_basi_ml, stok_ml, skt, uyari_yuzde}]
+    async stokIceAktar(satirlar) {
+      const { data, error } = await client.rpc("stok_ice_aktar", { p_satirlar: satirlar });
+      if (error) throw error;
+      return data;
+    },
     async stokAylik(bas, bit) {
       const { data, error } = await client.rpc("stok_aylik", { p_bas: bas, p_bit: bit });
       if (error) { if (fonksiyonYok(error)) return null; throw error; }
