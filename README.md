@@ -367,6 +367,28 @@ Uygulama kapalıyken de yeni istekler telefona/bilgisayara sistem bildirimi olar
 - Geri alma: `performans2_geri_al_sema.sql` (eski 6 parametreli `kuyruk_getir`'e döner, yeni dört fonksiyonu kaldırır; yeni istemci eski yollara düşer).
 - Ardından `realtime_yayin_kaldir_sema.sql` uygulandı (bkz. 1s; 2026-12-01, `realtime.subscription` = 0 doğrulanarak). Yedek kipte (tablo dinleme) olay gelmez, İş Kuyruğu görünürken 5 dk'da bir ve sekmeye dönünce tam senkronlanır — Yönetim > Sistem'de belirtilir. Geri alma: `realtime_yayin_geri_al_sema.sql`.
 
+## 1ab) Günlük yedek yeniden yazıldı (`yedek_kayit_sema.sql`, `yedek_parca_sema.sql`, `daily-backup` + `push-gonder` — 2026-12-18 uygulandı)
+- **Sorun:** 2026-11-04'ten 2026-12-17'ye kadar 44 gece yedek oluşmadı. Cron "succeeded" gösteriyordu, çünkü yalnız isteği kuyruğa atıyor. Fonksiyon önce bellek sınırını (6 MB'lık tek xlsx bellekte kuruluyordu), düzeltmeden sonra da istek başına CPU süresi sınırını (~2 sn) aştı.
+- **Yeni yapı:**
+  - Satır biçimlendirme veritabanında yapılıyor (`yedek_csv_parca`, `yedek_xlsx_parca`, `yedek_ozet`; üçü de yalnız `service_role`'e açık).
+  - `daily-backup` düzenleyici olarak çalışıyor: her CSV tablosu ve her Excel sayfası için kendine ayrı alt çağrı yapıyor (en fazla 3 eşzamanlı).
+  - Alt çağrılar yalnız gzip'leyip Storage'a yazıyor. Excel hazır sayfa parçalarından birleştiriliyor; CRC gzip'in sonundan okunuyor.
+- **Çıktı:**
+  - `yedekler/gunluk/<TR tarihi>/` klasörüne son 90 günün okunabilir xlsx'i (İstemler, İstem Kalemleri + yazdırma özeti, Durum Geçmişi, Düzeltmeler) ve tablo başına tüm geçmiş CSV.gz (UTF-8, BOM'lu; `kullanicilar`'dan PIN, kimlik ve e-posta girmez).
+  - Aynı dosyalar e-postaya eklenir. Ekler 25 MB'ı aşarsa yalnız Excel eklenir.
+  - İlk başarılı çalışma (2026-12-18, elle): 13 dosya, 5,1 MB, 38,7 sn; 17 çağrının hepsi 200 döndü.
+- **İzleme:**
+  - `yedek_kayitlari` her çalışmayı kaydeder: durum, süre, dosyalar, ek boyutu, Resend yanıtı, hata.
+  - `yedek_bekci()` 23:30 ve 07:00 UTC'de çalışır: yarıda kalan çalışmayı ya da son 26 saatte başarılı yedek olmamasını yakalar ve yöneticilere push gönderir (`push-gonder` `yedek_hata` olayı).
+  - Uygulamada yöneticiye kırmızı şerit çıkar. Yönetim > Yedekler'de son 14 gecenin tablosu ve **Şimdi yedek al** düğmesi var.
+- **Saklama:**
+  - Günlükler 30 gün, her ayın 1'i 12 ay tutulur. Silme ancak yeni sistemle **üst üste 7 başarılı gece** (cron) olduktan sonra başlar.
+  - `yedekler/kalici/` asla silinmez. İçinde: eski sistemin son sağlam yedeği 2026-11-04 ile 2026-10-01 ve 2026-11-01 yedekleri.
+- **Yerel ölçüm** (canlı satır sayılarıyla sentetik veri):
+  - Eski yol 1× hacimde 150 MB yığınla bile çöküyor.
+  - Yeni yolda en pahalı alt çağrı ~0,1 sn JS CPU harcıyor; 3× hacim tahmini ~0,7 sn.
+- `bellek_mb`: Supabase çalışma ortamı `Deno.memoryUsage()` değerini vermediği için boş kalıyor.
+
 ## 2) Yerel önizleme
 `app/` klasörünü herhangi bir statik sunucuyla açın (dosya:// ile açmayın, service worker ve modül gibi bazı özellikler çalışmaz):
 ```
