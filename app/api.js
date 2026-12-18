@@ -2026,6 +2026,30 @@
       if (error) { if (fonksiyonYok(error)) return null; throw error; }
       return new Map((data || []).map((x) => [x.kullanici_id, x.cihaz]));
     },
+    // bildirim_kayit_sema.sql — kullanıcı başına cihaz / son başarılı / son hata
+    // (yalnız yönetici). Fonksiyon yoksa null.
+    async pushKullaniciOzet() {
+      const { data, error } = await client.rpc("push_kullanici_ozet");
+      if (error) { if (((e) => e && (e.code === "PGRST205" || e.code === "42P01" || e.code === "PGRST202" || e.code === "42883" || /could not find|does not exist/i.test(String(e.message || ""))))(error)) return null; throw error; }
+      return new Map((data || []).map((x) => [x.kullanici_id, x]));
+    },
+    // Kendi durumum: {cihaz, son_suresi_dolan} — yoksa null.
+    async benimPushDurumum() {
+      const { data, error } = await client.rpc("benim_push_durumum");
+      if (error) { if (((e) => e && (e.code === "PGRST205" || e.code === "42P01" || e.code === "PGRST202" || e.code === "42883" || /could not find|does not exist/i.test(String(e.message || ""))))(error)) return null; throw error; }
+      return data;
+    },
+    // "İstemim tamamlanınca bildir" — etkin değer (kayıt yoksa uzman/asistanda açık); yoksa null.
+    async getTamamlandiAyari(kullaniciId) {
+      const { data, error } = await client.rpc("tamamlandi_bildirimi_acik", { p_kullanici: kullaniciId });
+      if (error) { if (((e) => e && (e.code === "PGRST205" || e.code === "42P01" || e.code === "PGRST202" || e.code === "42883" || /could not find|does not exist/i.test(String(e.message || ""))))(error)) return null; throw error; }
+      return Boolean(data);
+    },
+    async setTamamlandiAyari(kullaniciId, acik) {
+      const { error } = await client.from("bildirim_ayarlari")
+        .upsert({ kullanici_id: kullaniciId, tamamlandi: Boolean(acik), updated_at: new Date().toISOString() }, { onConflict: "kullanici_id" });
+      if (error) throw error;
+    },
     // Kendi cihazlarına deneme bildirimi (push-gonder, kullanıcının oturumuyla).
     // Dönen: { gonderilen, silinen, hatalar } ya da { ok:false, hata }.
     async pushDeneme() {

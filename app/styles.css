@@ -1739,3 +1739,16 @@ tr.hiz-daha td{text-align:center;padding:10px;background:var(--bg-2, transparent
 .yedek-uyari{position:fixed;left:50%;transform:translateX(-50%);top:10px;z-index:900;display:flex;align-items:center;gap:10px;max-width:min(760px,calc(100vw - 24px));padding:9px 12px;border-radius:10px;background:color-mix(in srgb, var(--kritik-i) 12%, var(--card));border:1px solid var(--kritik-i);color:var(--ink);font-size:13px;box-shadow:0 6px 20px rgba(0,0,0,.18)}
 .yedek-uyari b{color:var(--kritik-i)}
 .yedek-uyari .eh-x{background:none;border:0;font-size:18px;line-height:1;color:var(--ink-3);cursor:pointer}
+
+/* ---- Bildirim teşhisi (bildirim_kayit_sema.sql) ---- */
+.pb-uyari{color:var(--amber-i)}
+.pb-deneme{margin-top:8px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);font-size:12.5px}
+.pb-deneme ul{margin:0;padding-left:16px}
+.pb-deneme li{margin:2px 0}
+.pb-deneme details{margin-top:6px}
+.pb-deneme summary{cursor:pointer;color:var(--ink-2);font-weight:600}
+.pb-ipucu li{color:var(--ink-2)}
+.push-ozet{color:var(--ink-3)}
+.push-ozet.yok{color:var(--ink-3);opacity:.8}
+.push-hata{color:var(--kritik-i)}
+.push-kapandi{border-color:var(--kritik-i)}

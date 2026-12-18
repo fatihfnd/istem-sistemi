@@ -28,7 +28,15 @@
 //  {"islem": "anahtar"}   kurulum (service_role) → VAPID anahtarı yoksa üretip Vault'a
 //                         yazar (istem_vapid_private / istem_vapid_public); özel anahtar
 //                         HİÇBİR yere dönmez/loglanmaz
-//  {"islem": "test"}      uygulamadaki kullanıcı (kendi oturumu) → yalnız kendi cihazlarına deneme
+//  {"islem": "test"}      uygulamadaki kullanıcı (kendi oturumu) → yalnız kendi cihazlarına deneme;
+//                         sonuç cihaz başına döner (gönderildi / reddedildi / süresi dolmuş)
+//  {"tamamlandi_istem": "...", "yapan": "..."}
+//                         bildirim_kayit_sema.sql: istemin son açık kalemi tamamlandı → isteyen
+//                         ve adına istenen uzman (tamamlayan hariç, ayarı açık olanlar)
+//  {"yedek_hata": [id...]} yedek_bekci() → yöneticiler
+//
+// Her cihaza gönderimin sonucu push_gonderim_kayitlari'na yazılır (30 gün; tablo
+// yoksa sessizce atlanır).
 //
 // Alıcılar: bildirim_tercihleri'nde istemin gruplarından birini seçmiş, aktif ve
 // istemi AÇAN KİŞİ OLMAYAN kullanıcılar. Metin alıcının kendi gruplarına göre:
@@ -178,24 +186,46 @@ async function anahtarlariOku(db: Db): Promise<Vapid | null> {
 }
 
 // Abonelik listesine gönderir; 404/410 olanları siler. Bir alıcıdaki hata
-// diğerlerini durdurmaz.
-async function topluGonder(db: Db, vapid: Vapid, isler: { ab: Abonelik; yuk: unknown; acil: boolean }[]) {
+// diğerlerini durdurmaz. Her cihazın sonucu push_gonderim_kayitlari'na
+// (bildirim_kayit_sema.sql) yazılır ve "detaylar"da döner.
+type Sonuc = { abonelik_id?: string; cihaz: string; durum: "gonderildi" | "reddedildi" | "suresi_doldu" | "hata"; http_kod: number | null; hata: string | null };
+async function topluGonder(db: Db, vapid: Vapid, isler: { ab: Abonelik & { kullanici_id?: string }; yuk: unknown; acil: boolean }[], olay = "diger") {
   let gonderilen = 0, silinen = 0;
   const hatalar: string[] = [];
+  const detaylar: Sonuc[] = [];
+  const kayitlar: Record<string, unknown>[] = [];
   for (let i = 0; i < isler.length; i += ESZAMANLI) {
     const dilim = isler.slice(i, i + ESZAMANLI);
     const sonuc = await Promise.allSettled(dilim.map((x) => pushGonder(x.ab, x.yuk, vapid, x.acil)));
     for (let j = 0; j < sonuc.length; j++) {
       const s = sonuc[j], ab = dilim[j].ab;
-      if (s.status === "rejected") { hatalar.push(String((s.reason as Error)?.message ?? s.reason)); continue; }
-      if (s.value === 404 || s.value === 410) {
+      let host = "";
+      try { host = new URL(ab.endpoint).host; } catch { /* geçersiz uç */ }
+      let d: Sonuc;
+      if (s.status === "rejected") {
+        const m = String((s.reason as Error)?.message ?? s.reason);
+        hatalar.push(m);
+        d = { abonelik_id: ab.id, cihaz: host, durum: "hata", http_kod: null, hata: m.slice(0, 300) };
+      } else if (s.value === 404 || s.value === 410) {
         await db.from("push_abonelikleri").delete().eq("id", ab.id);
         silinen++;
-      } else if (s.value >= 200 && s.value < 300) gonderilen++;
-      else hatalar.push(`HTTP ${s.value} (${new URL(ab.endpoint).host})`);
+        d = { abonelik_id: ab.id, cihaz: host, durum: "suresi_doldu", http_kod: s.value, hata: "Abonelik süresi dolmuş — silindi" };
+      } else if (s.value >= 200 && s.value < 300) {
+        gonderilen++;
+        d = { abonelik_id: ab.id, cihaz: host, durum: "gonderildi", http_kod: s.value, hata: null };
+      } else {
+        hatalar.push(`HTTP ${s.value} (${host})`);
+        d = { abonelik_id: ab.id, cihaz: host, durum: "reddedildi", http_kod: s.value, hata: "Push servisi reddetti" };
+      }
+      detaylar.push(d);
+      kayitlar.push({ ...d, kullanici_id: ab.kullanici_id ?? null, olay });
     }
   }
-  return { gonderilen, silinen, hatalar };
+  if (kayitlar.length) {
+    const { error } = await db.from("push_gonderim_kayitlari").insert(kayitlar);
+    if (error && !/does not exist|could not find the table/i.test(error.message)) console.error("[push-gonder] kayıt yazılamadı:", error.message);
+  }
+  return { gonderilen, silinen, hatalar, detaylar };
 }
 
 async function istemBildir(db: Db, istemId: string) {
@@ -239,7 +269,7 @@ async function istemBildir(db: Db, istemId: string) {
       yuk: { title: "Yeni istek", body: bildirimMetni(istem.patoloji_no, istem.oncelik, benim, gruplar), tag: `istem-${istem.id}`, url: "./", istem_id: istem.id },
     };
   });
-  return await topluGonder(db, vapid, isler);
+  return await topluGonder(db, vapid, isler, "istem");
 }
 
 // Toplu gönderim (toplu_sema.sql) — gönderim başına TEK bildirim. Alıcı ve
@@ -288,7 +318,7 @@ async function topluBildir(db: Db, topluId: string) {
       yuk: { title: "Yeni istek (toplu)", body: topluBildirimMetni(kim, vakalar.size, benim.length, acil, stat), tag: `toplu-${topluId}`, url: "./", toplu_id: topluId },
     };
   });
-  return await topluGonder(db, vapid, isler);
+  return await topluGonder(db, vapid, isler, "toplu");
 }
 
 // Duyuru tercihi: "kritik" ya da "kapali" seçenler kritik olmayan duyuru
@@ -399,7 +429,7 @@ async function duyuruBildir(db: Db, duyuruId: string, olay: string, guncellemeId
         return await topluGonder(db, vapid, abonelikler.map((ab: Abonelik & { kullanici_id: string }) => {
           const n = sayi.get(ab.kullanici_id);
           return { ab, acil: false, yuk: n ? { ...yuk, body: `${d.baslik} — bekleyen ${n} kaleminiz var` } : yuk };
-        }));
+        }), "duyuru");
       }
     }
   } else {
@@ -413,7 +443,7 @@ async function duyuruBildir(db: Db, duyuruId: string, olay: string, guncellemeId
   if (!abonelikler?.length) return bos;
   const vapid = await anahtarlariOku(db);
   if (!vapid) throw new Error("VAPID anahtarı yok — kurulum adımı ({\"islem\":\"anahtar\"}) yapılmamış");
-  return await topluGonder(db, vapid, abonelikler.map((ab: Abonelik) => ({ ab, acil, yuk })));
+  return await topluGonder(db, vapid, abonelikler.map((ab: Abonelik) => ({ ab, acil, yuk })), "duyuru");
 }
 
 // Kataloğa ekleme talebi (katalog_stok_kromojen_sema.sql).
@@ -456,7 +486,35 @@ async function talepBildir(db: Db, talepId: string, olay: string) {
   if (!abonelikler?.length) return bos;
   const vapid = await anahtarlariOku(db);
   if (!vapid) throw new Error("VAPID anahtarı yok — kurulum adımı ({\"islem\":\"anahtar\"}) yapılmamış");
-  return await topluGonder(db, vapid, abonelikler.map((ab: Abonelik) => ({ ab, acil: false, yuk })));
+  return await topluGonder(db, vapid, abonelikler.map((ab: Abonelik) => ({ ab, acil: false, yuk })), "talep");
+}
+
+// İstem tamamlandı (bildirim_kayit_sema.sql): son açık kalem tamamlanınca
+// isteyen + adına istenen uzman; tamamlayan hariç, ayarı açık ve aktif olanlar.
+async function tamamlandiBildir(db: Db, istemId: string, yapan: string | null) {
+  const bos = { gonderilen: 0, silinen: 0, hatalar: [] as string[], detaylar: [] as Sonuc[] };
+  const { data: istem, error: e1 } = await db.from("istemler").select("id,patoloji_no,istem_yapan_id,uzman_id").eq("id", istemId).maybeSingle();
+  if (e1) throw new Error(`istem okunamadı: ${e1.message}`);
+  if (!istem) return bos;
+  const { count } = await db.from("istem_kalemleri").select("id", { count: "exact", head: true }).eq("istem_id", istemId);
+  const adaylar = [...new Set([istem.istem_yapan_id, istem.uzman_id].filter((x: string | null) => x && x !== yapan))] as string[];
+  const aliciler: string[] = [];
+  for (const id of adaylar) {
+    const { data: acik } = await db.rpc("tamamlandi_bildirimi_acik", { p_kullanici: id });
+    if (acik) aliciler.push(id);
+  }
+  if (!aliciler.length) return bos;
+  const { data: aktifler } = await db.from("kullanicilar").select("id").in("id", aliciler).eq("aktif", true);
+  const ids = (aktifler ?? []).map((u: { id: string }) => u.id);
+  if (!ids.length) return bos;
+  const { data: abonelikler, error: e4 } = await db.from("push_abonelikleri").select("id,kullanici_id,endpoint,keys").in("kullanici_id", ids);
+  if (e4) throw new Error(`abonelikler okunamadı: ${e4.message}`);
+  if (!abonelikler?.length) return bos;
+  const vapid = await anahtarlariOku(db);
+  if (!vapid) throw new Error("VAPID anahtarı yok");
+  const n = count ?? 0;
+  const yuk = { title: "İstem tamamlandı", body: `${istem.patoloji_no} · ${n > 1 ? `${n} testin tümü` : "test"} tamamlandı`, tag: `tamam-${istem.id}`, url: "./", istem_id: istem.id };
+  return await topluGonder(db, vapid, abonelikler.map((ab: Abonelik) => ({ ab, acil: false, yuk })), "tamamlandi");
 }
 
 // JWT'nin "role" iddiası — imzayı ağ geçidi ("Verify JWT") zaten doğruladı.
@@ -499,13 +557,13 @@ Deno.serve(async (req: Request) => {
       if (eu || !u?.user) return json({ ok: false, hata: "oturum doğrulanamadı" }, 401);
       const { data: k } = await db.from("kullanicilar").select("id").eq("auth_user_id", u.user.id).maybeSingle();
       if (!k) return json({ ok: false, hata: "kullanıcı bulunamadı" }, 404);
-      const { data: abonelikler } = await db.from("push_abonelikleri").select("id,endpoint,keys").eq("kullanici_id", k.id);
-      if (!abonelikler?.length) return json({ ok: false, hata: "bu hesapta kayıtlı cihaz yok" }, 404);
+      const { data: abonelikler } = await db.from("push_abonelikleri").select("id,kullanici_id,endpoint,keys").eq("kullanici_id", k.id);
+      if (!abonelikler?.length) return json({ ok: false, hata: "bu hesapta kayıtlı cihaz yok", detaylar: [] }, 404);
       const vapid = await anahtarlariOku(db);
       if (!vapid) return json({ ok: false, hata: "VAPID anahtarı yok (kurulum yapılmamış)" }, 503);
       const r = await topluGonder(db, vapid, abonelikler.map((ab: Abonelik) => ({
         ab, acil: false, yuk: { title: "Deneme bildirimi", body: "Bildirimler bu cihazda çalışıyor.", tag: "istem-deneme", url: "./" },
-      })));
+      })), "test");
       return json({ ok: r.gonderilen > 0, ...r });
     }
 
@@ -532,15 +590,23 @@ Deno.serve(async (req: Request) => {
       const { data: kayitlar } = await db.from("yedek_kayitlari").select("id,tur,durum,baslangic,hata").in("id", govde.yedek_hata);
       const { data: yoneticiler } = await db.from("kullanicilar").select("id").eq("is_admin", true).eq("aktif", true);
       const ids = (yoneticiler ?? []).map((k: { id: string }) => k.id);
-      const { data: abonelikler } = ids.length ? await db.from("push_abonelikleri").select("id,endpoint,keys").in("kullanici_id", ids) : { data: [] };
+      const { data: abonelikler } = ids.length ? await db.from("push_abonelikleri").select("id,kullanici_id,endpoint,keys").in("kullanici_id", ids) : { data: [] };
       if (!abonelikler?.length || !kayitlar?.length) return json({ ok: true, gonderilen: 0, silinen: 0, hatalar: [] });
       const vapid = await anahtarlariOku(db);
       if (!vapid) throw new Error("VAPID anahtarı yok");
       const k = kayitlar.sort((a: { id: number }, b: { id: number }) => b.id - a.id)[0];
       const zaman = new Date(k.baslangic).toLocaleString("tr-TR", { timeZone: "Europe/Istanbul", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
       const body = `${k.durum === "kismi" ? "Yedek kısmen alındı" : "Yedek alınamadı"} (${zaman}): ${String(k.hata || "").slice(0, 120)} — Yönetim > Yedekler`;
-      const r = await topluGonder(db, vapid, abonelikler.map((ab: Abonelik) => ({ ab, acil: true, yuk: { title: "Günlük yedek sorunu", body, tag: "istem-yedek", url: "./" } })));
+      const r = await topluGonder(db, vapid, abonelikler.map((ab: Abonelik) => ({ ab, acil: true, yuk: { title: "Günlük yedek sorunu", body, tag: "istem-yedek", url: "./" } })), "yedek_hata");
       console.log(`[push-gonder] yedek_hata ${govde.yedek_hata} gonderilen=${r.gonderilen} silinen=${r.silinen}`);
+      return json({ ok: true, ...r });
+    }
+
+    // ---- trigger: istem tamamlandı (bildirim_kayit_sema.sql) ----
+    if (govde.tamamlandi_istem) {
+      if (!servisMi) return json({ ok: false, hata: "yetkisiz" }, 403);
+      const r = await tamamlandiBildir(db, String(govde.tamamlandi_istem), govde.yapan ? String(govde.yapan) : null);
+      if (r.hatalar.length) console.error("[push-gonder] tamamlandi", govde.tamamlandi_istem, r.hatalar);
       return json({ ok: true, ...r });
     }
 

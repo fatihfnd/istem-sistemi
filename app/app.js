@@ -762,6 +762,7 @@ async function initApp(user) {
   duyuruBaslat(); // şerit, Duyurular menüsü, bağlamsal işaretler (tablo yoksa hiçbiri)
   const ptEski = $("#pushTesvik"); if (ptEski) ptEski.remove();
   setTimeout(pushTesvikKontrol, 1500); // aboneliği yoksa günde bir kez "Bildirimleri açın" şeridi
+  setTimeout(pushKapandiKontrol, 2500); // bildirim_kayit_sema.sql: süresi dolan abonelik
 
   // Varsayılan kapsam rol/ekibe göre (bkz. varsayilanKapsam); sekreter
   // girişte Hizmetler'de açılır.
@@ -7513,12 +7514,23 @@ function renderKullanicilarPage() {
 }
 
 let PUSH_ABONE = null; // kullanici_id → cihaz sayısı (yalnız yönetici; fonksiyon yoksa null)
+let PUSH_OZET = null;  // bildirim_kayit_sema.sql: kullanici_id → {cihaz, son_basarili, son_hata_zaman, son_hata}
+function pushOzetHTML(id) {
+  const o = PUSH_OZET && PUSH_OZET.get(id);
+  if (!o) return "";
+  const p = [o.cihaz ? `🔔 ${o.cihaz} cihaz` : "🔕 abonelik yok"];
+  if (o.son_basarili) p.push(`son bildirim ${formatDT(o.son_basarili)}`);
+  const hataYeni = o.son_hata_zaman && (!o.son_basarili || o.son_hata_zaman > o.son_basarili);
+  return ` · <span class="push-ozet${o.cihaz ? "" : " yok"}">${p.join(" · ")}</span>${hataYeni ? ` · <span class="push-hata" title="${esc(o.son_hata || "")}">son hata ${formatDT(o.son_hata_zaman)}: ${esc(String(o.son_hata || "").split(" · ")[0])}</span>` : ""}`;
+}
 async function loadKullanicilar() {
   try {
-    const [liste, abone] = await Promise.all([Api.getAllKullanicilar(),
-      typeof Api.pushAboneKullanicilar === "function" ? Api.pushAboneKullanicilar().catch(() => null) : null]);
+    const [liste, abone, ozet] = await Promise.all([Api.getAllKullanicilar(),
+      typeof Api.pushAboneKullanicilar === "function" ? Api.pushAboneKullanicilar().catch(() => null) : null,
+      typeof Api.pushKullaniciOzet === "function" ? Api.pushKullaniciOzet().catch(() => null) : null]);
     KULLANICILAR_LIST = liste;
     PUSH_ABONE = abone;
+    PUSH_OZET = ozet;
   } catch (e) {
     toast("Kullanıcılar yüklenemedi", true);
     KULLANICILAR_LIST = [];
@@ -7542,7 +7554,7 @@ function renderKullaniciList() {
   wrap.innerHTML = KULLANICILAR_LIST.map((u) => `
     <div class="devrow" data-id="${u.id}">
       ${avatarHTML({ id: u.id, ad: u.ad_soyad }, "av-sm av-md")}
-      <div><div class="nm">${esc(u.ad_soyad)}${u.kisaltma ? ` <span class="kisa-chip">${esc(u.kisaltma)}</span>` : ""}${PUSH_ABONE && PUSH_ABONE.get(u.id) ? ` <span class="abone-ikon" title="Bildirimler açık — ${PUSH_ABONE.get(u.id)} cihaz" aria-label="Bildirimler açık, ${PUSH_ABONE.get(u.id)} cihaz">🔔</span>` : ""}</div><div class="tip">${esc(ROL_LABEL[u.rol] || u.rol)}${u.ekip ? ` · ${esc(EKIP_AD[u.ekip] || u.ekip)}` : ""}${u.is_admin ? " · Yönetici" : ""}${!u.auth_user_id ? " · Auth hesabı yok" : ""}</div></div>
+      <div><div class="nm">${esc(u.ad_soyad)}${u.kisaltma ? ` <span class="kisa-chip">${esc(u.kisaltma)}</span>` : ""}${PUSH_ABONE && PUSH_ABONE.get(u.id) ? ` <span class="abone-ikon" title="Bildirimler açık — ${PUSH_ABONE.get(u.id)} cihaz" aria-label="Bildirimler açık, ${PUSH_ABONE.get(u.id)} cihaz">🔔</span>` : ""}</div><div class="tip">${esc(ROL_LABEL[u.rol] || u.rol)}${u.ekip ? ` · ${esc(EKIP_AD[u.ekip] || u.ekip)}` : ""}${u.is_admin ? " · Yönetici" : ""}${!u.auth_user_id ? " · Auth hesabı yok" : ""}${pushOzetHTML(u.id)}</div></div>
       <div class="grow"></div>
       <span class="status ${u.aktif ? "aktif" : "pasif"}">${u.aktif ? "Aktif" : "Pasif"}</span>
     </div>`).join("")
@@ -9283,6 +9295,7 @@ function wireStaticUI() {
   $("#prefsPanel").addEventListener("change", (e) => {
     if (e.target.dataset.pushGrup) { pushGrupDegis(e.target.dataset.pushGrup, e.target.checked); return; }
     if (e.target.dataset.duyuruTercih) { duyuruTercihDegis(e.target.dataset.duyuruTercih); return; }
+    if (e.target.hasAttribute("data-tamamlandi-ayar")) { tamamlandiAyarDegis(e.target.checked); return; }
     if (e.target.id === "avatarFile") handleAvatarFile(e.target.files && e.target.files[0]);
   });
   $("#prefsPanel").addEventListener("submit", (e) => {
@@ -10433,7 +10446,7 @@ function zilCal() {
 // supabase/functions/push-gonder). İzin YALNIZ "Bildirimleri aç" butonunda
 // istenir (iOS şartı). Ekran içi banner + ses (yukarıda) aynen sürer.
 // ================================================================
-let pushDurum = { yuklendi: false, abone: false, tercihler: new Set(), mesgul: false, duyuruTercih: null };
+let pushDurum = { yuklendi: false, abone: false, tercihler: new Set(), mesgul: false, duyuruTercih: null, tamamlandi: null, deneme: null };
 const pushDestek = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 const iosMu = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const anaEkrandaMi = () => Boolean(window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) || navigator.standalone === true;
@@ -10456,9 +10469,11 @@ async function pushAbonelik() {
 async function pushDurumYenile() {
   if (!session) return;
   try {
-    const [sub, tercihler, dt] = await Promise.all([pushAbonelik().catch(() => null), Api.getBildirimTercihleri(session.id).catch(() => []),
-      typeof Api.getDuyuruTercihi === "function" ? Api.getDuyuruTercihi(session.id).catch(() => null) : null]);
+    const [sub, tercihler, dt, tam] = await Promise.all([pushAbonelik().catch(() => null), Api.getBildirimTercihleri(session.id).catch(() => []),
+      typeof Api.getDuyuruTercihi === "function" ? Api.getDuyuruTercihi(session.id).catch(() => null) : null,
+      typeof Api.getTamamlandiAyari === "function" ? Api.getTamamlandiAyari(session.id).catch(() => null) : null]);
     pushDurum.duyuruTercih = dt;
+    pushDurum.tamamlandi = tam;
     const sunucuda = sub && Notification.permission === "granted" ? await Api.pushAbonelikVarMi(sub.endpoint).catch(() => false) : false;
     pushDurum.abone = Boolean(sunucuda);
     pushDurum.tercihler = new Set(tercihler);
@@ -10484,10 +10499,42 @@ function bildirimBolumuHTML() {
       <div class="pb-not">Uygulama kapalıyken de seçtiğiniz grupların yeni istekleri bu cihaza bildirim olarak gelir.</div>`;
   } else {
     govde = `<div class="pb-gruplar">${GROUPS.map(([k, l]) => `<label class="pb-grup"><input type="checkbox" data-push-grup="${k}" ${pushDurum.tercihler.has(k) ? "checked" : ""}> ${esc(GRUP_BILGI[k]?.kisa_ad || l)}</label>`).join("")}</div>
-      ${pushDurum.tercihler.size ? "" : `<div class="pb-not">Hiç grup seçili değil — bildirim gelmez.</div>`}
-      <div class="pb-btn"><button type="button" class="btn-ghost btn-sm" data-push="deneme" ${pushDurum.mesgul ? "disabled" : ""}>Deneme bildirimi</button><button type="button" class="linkbtn" data-push="kapat">Bu cihazda kapat</button></div>`;
+      ${pushDurum.tercihler.size ? "" : `<div class="pb-not pb-uyari"><b>Yeni istem bildirimi almak için grup seçin.</b> Hiç grup seçili değilken yeni istek bildirimi gelmez (duyurular ve tamamlanma bildirimleri yine gelir).</div>`}
+      <div class="pb-btn"><button type="button" class="btn-ghost btn-sm" data-push="deneme" ${pushDurum.mesgul ? "disabled" : ""}>Test bildirimi gönder</button><button type="button" class="linkbtn" data-push="kapat">Bu cihazda kapat</button></div>`;
   }
-  return `<div class="m-sec"><p class="m-label">Bildirimler (telefon / bilgisayar)</p>${govde}</div>${duyuruTercihHTML()}`;
+  // Test sonucu, abonelik o sırada silinse de (süresi dolmuş) görünür kalır.
+  return `<div class="m-sec"><p class="m-label">Bildirimler (telefon / bilgisayar)</p>${govde}${denemeSonucHTML()}</div>${tamamlandiAyarHTML()}${duyuruTercihHTML()}`;
+}
+// "Test bildirimi gönder" sonucu — cihaz başına (bildirim_kayit_sema.sql / push-gonder detaylar)
+const DENEME_DURUM = { gonderildi: ["Gönderildi", "iyi"], reddedildi: ["Servis reddetti", "kotu"], suresi_doldu: ["Abonelik süresi dolmuş — silindi", "kotu"], hata: ["Gönderilemedi", "kotu"] };
+const CIHAZ_AD = (h) => (/apple/.test(h) ? "iPhone / iPad / Mac (Safari)" : /fcm|google/.test(h) ? "Android / Chrome" : /mozilla/.test(h) ? "Firefox" : /windows|wns/.test(h) ? "Windows (Edge)" : h || "Cihaz");
+function denemeSonucHTML() {
+  const r = pushDurum.deneme;
+  if (!r) return "";
+  const l = Array.isArray(r.detaylar) ? r.detaylar : [];
+  const satir = l.length ? l.map((d, i) => { const [ad, tur] = DENEME_DURUM[d.durum] || [d.durum, ""];
+      return `<li><span>${i + 1}. ${esc(CIHAZ_AD(d.cihaz))}</span> <b class="ss-deger ss-${tur}">${ad}</b>${d.http_kod && d.durum !== "gonderildi" ? ` <small>(HTTP ${d.http_kod})</small>` : ""}</li>`; }).join("")
+    : `<li><b class="ss-deger ss-kotu">${esc(r.hata || "Gönderilemedi")}</b></li>`;
+  const hepsiTamam = l.length && l.every((d) => d.durum === "gonderildi");
+  return `<div class="pb-deneme" role="status"><ul>${satir}</ul>
+    <details ${hepsiTamam ? "" : "open"}><summary>Bildirim gelmediyse</summary><ul class="pb-ipucu">
+      <li><b>Android:</b> Ayarlar → Uygulamalar → Chrome → Pil: <i>Kısıtlanmamış</i>; Chrome'da site ayarları → Bildirimler: <i>İzin ver</i>. Telefon "Rahatsız etmeyin" kipinde olmasın.</li>
+      <li><b>iPhone / iPad:</b> uygulamayı <i>ana ekrandaki simgesinden</i> açın (Safari sekmesinden değil); Ayarlar → Bildirimler → İstem: izin açık; Odak kipi kapalı.</li>
+      <li><b>Bilgisayar:</b> tarayıcı bildirimleri işletim sisteminde açık olmalı (Windows: Bildirimler ve eylemler; macOS: Sistem Ayarları → Bildirimler → tarayıcı).</li>
+      <li>"Abonelik süresi dolmuş" gördüyseniz: <b>Bu cihazda kapat</b>, sonra <b>Bildirimleri aç</b>.</li>
+    </ul></details></div>`;
+}
+// "İstemlerim tamamlanınca bildir" (bildirim_kayit_sema.sql); fonksiyon yoksa gösterilmez.
+function tamamlandiAyarHTML() {
+  if (!session || pushDurum.tamamlandi == null) return "";
+  return `<div class="m-sec"><p class="m-label">Tamamlanma</p><label class="pb-secenek"><input type="checkbox" data-tamamlandi-ayar ${pushDurum.tamamlandi ? "checked" : ""}> <span>İstemim tamamlanınca bildir<small>İstediğiniz (ya da adınıza istenen) bir istemin tüm testleri tamamlanınca tek bildirim</small></span></label></div>`;
+}
+async function tamamlandiAyarDegis(acik) {
+  const eski = pushDurum.tamamlandi;
+  pushDurum.tamamlandi = acik;
+  try { await Api.setTamamlandiAyari(session.id, acik); }
+  catch (e) { pushDurum.tamamlandi = eski; toast("Ayar kaydedilemedi", true); }
+  renderPrefs();
 }
 // Duyuru bildirimleri: Tümü (varsayılan) / Sadece kritik / Kapalı — tablo yoksa gösterilmez.
 const DUYURU_TERCIH = [["tumu", "Tümü", "Bilgi, uyarı ve kritik duyurular; yeni test, stok geldi"], ["kritik", "Sadece kritik", ""], ["kapali", "Kapalı", "Kritik duyurular her zaman gönderilir"]];
@@ -10512,6 +10559,35 @@ async function duyuruTercihDegis(secim) {
 // tarayıcı desteklemiyorsa (iOS dışı) ya da bugün kapatıldıysa gösterilmez.
 const tesvikKey = () => `istem_push_tesvik:${session ? session.id : ""}`;
 const bugunStr = () => new Date().toLocaleDateString("sv-SE");
+// Süresi dolduğu için (404/410) silinen abonelik sonrası: bu cihazda abonelik
+// yoksa "Bildirimler kapandı — yeniden açın" şeridi (görülen zaman saklanır).
+const kapandiKey = () => "istem_push_kapandi:" + (session ? session.id : "");
+async function pushKapandiKontrol() {
+  if (!session || !pushDestek() || Notification.permission !== "granted" || typeof Api.benimPushDurumum !== "function") return;
+  let d;
+  try { d = await Api.benimPushDurumum(); } catch (e) { return; }
+  if (!d || !d.son_suresi_dolan) return;
+  let gorulen = "";
+  try { gorulen = localStorage.getItem(kapandiKey()) || ""; } catch (e) { /* yoksa göster */ }
+  if (gorulen >= d.son_suresi_dolan) return;
+  const sub = await pushAbonelik().catch(() => null);
+  const sunucuda = sub ? await Api.pushAbonelikVarMi(sub.endpoint).catch(() => false) : false;
+  if (sunucuda) return; // bu cihaz kayıtlı — kapanan başka bir cihazdı
+  let el = $("#pushKapandi");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "pushKapandi"; el.className = "push-tesvik push-kapandi"; el.setAttribute("role", "alert");
+    const serit = $("#duyuruSerit");
+    if (serit) serit.after(el); else $("#appRoot").prepend(el);
+  }
+  const kapat = () => { try { localStorage.setItem(kapandiKey(), d.son_suresi_dolan); } catch (e) { /* oturumluk */ } el.remove(); };
+  el.innerHTML = `<span class="pt-ikon" aria-hidden="true">🔕</span><span class="pt-metin"><b>Bildirimler kapandı</b> — bu cihazın bildirim aboneliğinin süresi dolmuş. Bildirim almak için yeniden açın.</span><button type="button" class="btn-primary btn-sm" data-kapandi-ac>Yeniden aç</button><button type="button" class="pt-x" data-kapandi-x aria-label="Kapat">×</button>`;
+  el.onclick = async (e) => {
+    if (e.target.closest("[data-kapandi-x]")) { kapat(); return; }
+    if (e.target.closest("[data-kapandi-ac]")) { await bildirimleriAc(); if (pushDurum.abone) kapat(); }
+  };
+}
+
 async function pushTesvikKontrol() {
   if (!session) return;
   const iosEksik = iosMu() && !anaEkrandaMi();
@@ -10617,10 +10693,13 @@ async function bildirimDeneme() {
   pushDurum.mesgul = true; renderPrefs();
   try {
     const r = await Api.pushDeneme();
-    if (r && r.gonderilen) toast(`Deneme bildirimi gönderildi (${r.gonderilen} cihaz) — uygulama öndeyse görünmeyebilir`);
-    else toast(`Deneme bildirimi gönderilemedi${r && r.hata ? `: ${r.hata}` : ""}`, true);
+    pushDurum.deneme = r || { hata: "yanıt yok" };
+    if (r && r.gonderilen) toast(`Test bildirimi gönderildi (${r.gonderilen} cihaz) — uygulama öndeyse görünmeyebilir`);
+    else toast(`Test bildirimi gönderilemedi${r && r.hata ? `: ${r.hata}` : ""}`, true);
+    if (r && r.silinen) { pushDurum.abone = false; pushDurumYenile(); }
   } catch (e) {
-    toast("Deneme bildirimi gönderilemedi", true);
+    pushDurum.deneme = { hata: (e && e.message) || "Gönderilemedi" };
+    toast("Test bildirimi gönderilemedi", true);
   } finally {
     pushDurum.mesgul = false;
     renderPrefs();
