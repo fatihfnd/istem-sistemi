@@ -389,6 +389,16 @@ Uygulama kapalıyken de yeni istekler telefona/bilgisayara sistem bildirimi olar
   - Yeni yolda en pahalı alt çağrı ~0,1 sn JS CPU harcıyor; 3× hacim tahmini ~0,7 sn.
 - `bellek_mb`: Supabase çalışma ortamı `Deno.memoryUsage()` değerini vermediği için boş kalıyor.
 
+## 1ac) Bildirim teşhisi (`bildirim_kayit_sema.sql`, `push-gonder` — 2026-12-18 uygulandı)
+- **Gönderim kaydı:** `push_gonderim_kayitlari` her cihaza yapılan gönderimin sonucunu tutar (gönderildi / servis reddetti / süresi doldu / hata, HTTP kodu, push servisi). 30 gün saklanır; `push-kayit-temizle` cron'u 03:17 UTC'de temizler.
+- **Ayarlar > Bildirimler:**
+  - **Test bildirimi gönder** sonucu cihaz başına gösterir; bildirim gelmezse Android, iPhone ve bilgisayar için ipuçları açılır.
+  - Grup seçilmemişse "Yeni istem bildirimi almak için grup seçin" notu çıkar.
+  - **İstemim tamamlanınca bildir** kutusu: varsayılan uzman ve asistanda açık, diğer rollerde kapalı (`bildirim_ayarlari`).
+- **İstem tamamlandı bildirimi:** istemin son açık kalemi tamamlanınca istem başına bir kez; isteyene ve adına istenen uzmana gider, tamamlayan kişi hariç. `istem.push_sessiz` açıkken gönderilmez.
+- **Yönetim > Kullanıcılar:** kullanıcı başına cihaz sayısı, son başarılı bildirim, son hata (`push_kullanici_ozet()`).
+- **Süresi dolan abonelik:** 404/410 dönen abonelik silinir. Kullanıcı bir sonraki açılışta, o cihazda abonelik yoksa "Bildirimler kapandı — Yeniden aç" şeridini görür.
+
 ## 2) Yerel önizleme
 `app/` klasörünü herhangi bir statik sunucuyla açın (dosya:// ile açmayın, service worker ve modül gibi bazı özellikler çalışmaz):
 ```
