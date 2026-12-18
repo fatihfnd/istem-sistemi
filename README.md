@@ -399,6 +399,17 @@ Uygulama kapalıyken de yeni istekler telefona/bilgisayara sistem bildirimi olar
 - **Yönetim > Kullanıcılar:** kullanıcı başına cihaz sayısı, son başarılı bildirim, son hata (`push_kullanici_ozet()`).
 - **Süresi dolan abonelik:** 404/410 dönen abonelik silinir. Kullanıcı bir sonraki açılışta, o cihazda abonelik yoksa "Bildirimler kapandı — Yeniden aç" şeridini görür.
 
+## 1ad) İHK stok takibi (`stok_takip_sema.sql`, `push-gonder` yeniden deploy)
+
+Depodaki (cihaz dışı) stok, mL cinsinden. Barkod / cihaz entegrasyonu yok.
+
+- **Katalog sütunları:** `stok_takibi`, `test_basi_ml` (konsantre: lam başı µL ÷ 1000 ÷ dilüsyon — formda yardımcı hesap), `stok_uyari_yuzde` (20), `stok_ml` (kalan), `stok_son_giris_ml` (yüzdenin tabanı), `skt`.
+- **Düşüm (tetikleyici):** kalem Bekleyen → İşlemde: adet × test başı mL düşülür; geri alınınca ya da İşlemdeki kalem silinince yalnız o kalemden düşülen iade edilir. Stok 0'ın altına inmez; yetmeyen kısım `eksik_ml` olarak kaydedilir. Takip kapalı, test başı ya da stok girilmemişse dokunulmaz (kurulumda zaten İşlemde olan kalemler geri alınırsa iade yapılmaz).
+- **Uyarı:** kalan ≤ son giriş × eşik% → "uyarı" duyurusu "X stoku azalıyor (≈ N test kaldı)" + yalnız immün ekibine bildirim (`stok_azaldi`). Aynı test için tekrar uyarı ancak yeni girişten sonra. Kalan 0 → mevcut "Stokta yok" akışı (kritik duyuru); "Stok ekle" → mevcut "Geldi" akışı. Bildirim aboneliği olmayan immün üyelerine uygulama içi şerit.
+- **Ekran:** İHK Stok (herkes görür; Stok ekle / Düzelt / Ayar: yönetici + immün ekibi). Kalan, ≈ test, %, tahmini bitiş (son 30 gün), SKT; varsayılan en düşük yüzde. Düzeltme gerekçe ister. Katalog ve İstek Ver'de durum noktası. İstatistikler'de aylık tüketim (mL, test) ve "90 gün ihtiyacı" Excel.
+- **Hareketler:** `stok_hareketleri` (giris / tuketim / iade / duzeltme); günlük yedeğe CSV olarak girer.
+- Düşüm güncellemesinde canlı yayın bastırılır (her İşleme alma tüm istemcilerde katalog okutmasın); durum değişikliği (eşik / tükendi / giriş) yayınlanır.
+
 ## 2) Yerel önizleme
 `app/` klasörünü herhangi bir statik sunucuyla açın (dosya:// ile açmayın, service worker ve modül gibi bazı özellikler çalışmaz):
 ```

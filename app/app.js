@@ -473,6 +473,7 @@ function pageAllowed(page) {
   if (page === "hizmetler") return yetki("s_hizmetler");
   if (page === "test-katalogu") return yetki("s_katalog");
   if (page === "istatistikler") return yetki("s_istatistik");
+  if (page === "stok") return STOK !== null; // stok_takip_sema.sql yoksa gizli
   if (page === "sablonlar") return !isTeknisyen();
   if (page === "duyurular") return duyuruVar && yetki("s_duyurular"); // duyuru_sema.sql çalıştıysa
   return true;
@@ -763,6 +764,8 @@ async function initApp(user) {
   const ptEski = $("#pushTesvik"); if (ptEski) ptEski.remove();
   setTimeout(pushTesvikKontrol, 1500); // aboneliği yoksa günde bir kez "Bildirimleri açın" şeridi
   setTimeout(pushKapandiKontrol, 2500); // bildirim_kayit_sema.sql: süresi dolan abonelik
+  $("#stokSerit")?.remove(); STOK = undefined; STOK_DURUM = new Map(); stokAboneSayisi = null;
+  stokYukle(); // stok_takip_sema.sql: durum noktaları + immün ekibi şeridi
 
   // Varsayılan kapsam rol/ekibe göre (bkz. varsayilanKapsam); sekreter
   // girişte Hizmetler'de açılır.
@@ -803,6 +806,8 @@ function katalogCanli() {
     if (!session) return;
     const oncekiStok = [...STOK_YOK.keys()].sort().join();
     try { await katalogYukle(); } catch (e) { return; }
+    await stokYukle();
+    if (currentPage === "stok") stokListeCiz();
     if (currentPage === "test-katalogu") katalogListeCiz();
     // Stok değiştiyse kuyruktaki "Stokta yok" uyarıları ve açık formun çipleri yenilensin.
     if ([...STOK_YOK.keys()].sort().join() !== oncekiStok) {
@@ -936,6 +941,8 @@ function navigate(page) {
     renderTestGruplariPage();
   } else if (page === "test-katalogu") {
     renderTestKatalogPage();
+  } else if (page === "stok") {
+    renderStokPage();
   } else if (page === "yedekler") {
     renderYedeklerPage();
   } else if (page === "istatistikler") {
@@ -5294,7 +5301,7 @@ const stokYok = (t) => Boolean(KV3 && t && t.stok === "yok");
 const katalogYeniGun = () => { const n = Number(AYARLAR.katalog_yeni_gun); return Number.isInteger(n) && n >= 1 ? n : 30; };
 const testYeniMi = (t) => Boolean(t && t.created_at && Date.now() - new Date(t.created_at).getTime() < katalogYeniGun() * 86400000);
 const yeniRozet = (t) => (testYeniMi(t) ? `<span class="yeni-rozet" title="Son ${katalogYeniGun()} günde kataloğa eklendi">YENİ</span>` : "");
-const stokEtiketi = (t) => (stokYok(t) ? `<small class="anti-stok" title="${esc(t.stok_aciklama || "Stokta yok")}">Stokta yok</small>` : "");
+const stokEtiketi = (t) => (stokYok(t) ? `<small class="anti-stok" title="${esc(t.stok_aciklama || "Stokta yok")}">Stokta yok</small>` : stokNokta(t));
 function aramaCipi(m, grupAdiGoster) {
   const t = m.t;
   const el = document.createElement("span");
@@ -5497,7 +5504,7 @@ function formPenceresi({ baslik, aciklama = "", alanlar = [], onayMetni = "Kayde
         ${alanlar.map((a, i) => `<label class="fp-alan"><span>${esc(a.etiket)}${a.zorunlu ? " *" : ""}</span>${
           a.tip === "textarea" ? `<textarea class="finput" data-fp="${i}" rows="3" ${a.yer ? `placeholder="${esc(a.yer)}"` : ""}>${esc(a.deger || "")}</textarea>`
           : a.tip === "select" ? `<select class="finput" data-fp="${i}">${(a.secenekler || []).map(([v, l]) => `<option value="${esc(v)}"${v === a.deger ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>`
-          : `<input class="finput" data-fp="${i}" value="${esc(a.deger || "")}" ${a.yer ? `placeholder="${esc(a.yer)}"` : ""} maxlength="${a.uzunluk || 200}">`
+          : `<input class="finput" data-fp="${i}"${a.tip === "date" ? ` type="date"` : ""} value="${esc(a.deger || "")}" ${a.yer ? `placeholder="${esc(a.yer)}"` : ""} maxlength="${a.uzunluk || 200}">`
         }${a.ipucu ? `<small class="fp-ipucu">${esc(a.ipucu)}</small>` : ""}</label>`).join("")}
         <p class="fp-hata" hidden></p>
         <div class="onay-btns"><button type="button" class="btn-ghost" data-fp-iptal>${esc(iptalMetni)}</button><button type="submit" class="btn-primary">${esc(onayMetni)}</button></div>
@@ -7985,7 +7992,7 @@ function katalogListeCiz() {
   wrap.innerHTML = `<table class="kt-tablo"><thead><tr>${duz ? `<th class="kt-sec" title="${KV3 ? "Seçin: iki test → Birleştir; bir ya da daha çok → Gruba taşı" : "Birleştirmek için iki test seçin"}"></th>` : ""}<th>Test</th><th class="kt-g">Grup</th><th>Klon</th><th>Kontrol</th><th>Açıklama</th><th>Durum</th></tr></thead><tbody>`
     + l.map((t) => `<tr data-id="${t.id}" class="${t.aktif === false || t.birlesti_id ? "pasif" : ""}${KV3 && t.stok === "yok" ? " stokyok" : ""}" tabindex="0">
         ${duz ? `<td class="kt-sec"><input type="checkbox" data-kt-sec="${t.id}" ${ktSecili.includes(t.id) ? "checked" : ""} ${t.birlesti_id ? "disabled" : ""} aria-label="${esc(t.ad)} — seç"></td>` : ""}
-        <td class="kt-ad"><b>${esc(t.ad)}</b>${yeniRozet(t)}${(t.es_adlar || []).length ? `<div class="kt-es">= ${esc(t.es_adlar.join(", "))}</div>` : ""}</td>
+        <td class="kt-ad">${stokNokta(t)}<b>${esc(t.ad)}</b>${yeniRozet(t)}${(t.es_adlar || []).length ? `<div class="kt-es">= ${esc(t.es_adlar.join(", "))}</div>` : ""}</td>
         <td class="kt-g">${esc(TIP[t.grup] || t.grup)}</td>
         <td class="kt-klon">${esc(t.klon || "")}</td>
         <td>${esc(t.kontrol || "")}</td>
@@ -9645,6 +9652,7 @@ async function loadIstatistik() {
       el.innerHTML = istatistikV2HTML(v2);
       istOlaylariBagla(el);
       istFaturaKartiYukle(bas, bit, seq);
+      istStokBlokYukle(bas, bit, seq);
       return;
     }
     IST = null;
@@ -9782,6 +9790,8 @@ function istatistikV2HTML(s) {
       ${kart(`Teslim kaydı yok (${tsl.kayit_yok_gun || 7}+ gün)`, istN(tsl.kayit_yok), "tamamlanalı en az bu kadar gün; teslim alınmamış")}
     </div>
     <div class="ist-not ist-kural">Teslim sayıları "Teslim al" düğmesinin kuralıyla sayılır: <b>Tamamlandı</b> durumunda, teslim takibinin başladığı <b>${esc(takipTarih)}</b>'den sonra tamamlanmış ve teslim alınmamış kalemler (bugün itibarıyla). Tamamlanma zamanı yalnız kalemin tamamlanma kaydından alınır.</div>
+
+    <section class="ist-blok hidden" id="istStokBlok"></section>
 
     <section class="ist-blok" id="istTestBlok">
       <div class="ist-blok-bas"><div class="m-label">Test bazında</div>
@@ -10550,6 +10560,281 @@ async function duyuruTercihDegis(secim) {
   try { await Api.setDuyuruTercihi(session.id, secim); toast(secim === "tumu" ? "Tüm duyurular bildirilecek" : secim === "kritik" ? "Yalnız kritik duyurular bildirilecek" : "Duyuru bildirimleri kapalı — kritikler yine gelir"); }
   catch (e) { pushDurum.duyuruTercih = eski; toast("Tercih kaydedilemedi", true); }
   renderPrefs();
+}
+
+
+// ================================================================
+// İHK STOK (stok_takip_sema.sql) — depodaki (cihaz dışı) stok, mL.
+// Düşüm/iade veritabanında (kalem İşleme alınınca / geri alınınca).
+// ================================================================
+let STOK;                   // stok_ozet() satırları; null: fonksiyon yok; undefined: okunmadı
+let STOK_DURUM = new Map(); // test_id → satır (takipteki testler)
+let stokFiltre = "takip";   // takip | tumu
+let stokSira = { k: "yuzde", yon: 1 };
+let stokArama = "";
+let stokAboneSayisi = null; // immün şeridi: bu kullanıcının push aboneliği
+const stokYonetebilir = () => isAdmin() || benimEkip() === "immun";
+const STOK_DURUM_AD = { yesil: "Yeterli", sari: "Azalıyor", kirmizi: "Yok", girilmedi: "Stok girilmedi", kapali: "Takip kapalı" };
+const mlFmt = (v) => (v == null ? "—" : Number(v).toLocaleString("tr-TR", { maximumFractionDigits: 2 }));
+const sayiOku = (x) => { const t = String(x ?? "").replace(/\s/g, "").replace(",", "."); return t === "" ? null : Number(t); };
+
+async function stokYukle() {
+  if (!session || typeof Api.stokOzet !== "function") return;
+  let l;
+  try { l = await Api.stokOzet(); } catch (e) { return; }
+  STOK = l; // null → stok_takip_sema.sql yok
+  STOK_DURUM = new Map((l || []).filter((r) => r.takip).map((r) => [r.test_id, r]));
+  $$('#nav a[data-page="stok"]').forEach((a) => a.classList.toggle("hidden", !pageAllowed("stok")));
+  if ($("#antis") && typeof renderAntis === "function") renderAntis($("#antiSearch")?.value || "");
+  stokSeritGuncelle();
+}
+// Katalog / İstek Ver: küçük durum noktası (yalnız takipte ve stok girilmiş).
+function stokNokta(t) {
+  const r = t && STOK_DURUM.get(t.id);
+  if (!r || !["yesil", "sari", "kirmizi"].includes(r.durum)) return "";
+  const b = r.durum === "yesil" ? `Stok yeterli (≈ ${r.test_sayisi ?? "?"} test)` : r.durum === "sari" ? `Stok azalıyor (≈ ${r.test_sayisi ?? "?"} test kaldı)` : "Stokta yok";
+  return `<span class="stok-nokta ${r.durum}" title="${esc(b)}" role="img" aria-label="${esc(b)}"></span>`;
+}
+
+// İmmün ekibinde bildirim aboneliği olmayanlara uygulama içi şerit: azalan /
+// biten testler. Kapatılınca aynı liste için bir daha gösterilmez.
+const stokSeritKey = () => `istem_stok_serit:${session ? session.id : ""}`;
+async function stokSeritGuncelle() {
+  const el0 = $("#stokSerit");
+  if (!session || benimEkip() !== "immun" || !STOK) { if (el0) el0.remove(); return; }
+  const azalan = STOK.filter((r) => r.takip && (r.durum === "sari" || r.durum === "kirmizi"));
+  if (stokAboneSayisi === null) {
+    try { stokAboneSayisi = await Api.pushAbonelikSayisi(session.id); } catch (e) { stokAboneSayisi = 0; }
+  }
+  const imza = azalan.map((r) => `${r.test_id}:${r.durum}`).sort().join(",");
+  let kapali = "";
+  try { kapali = localStorage.getItem(stokSeritKey()) || ""; } catch (e) { /* yoksa göster */ }
+  if (stokAboneSayisi > 0 || !azalan.length || kapali === imza) { if (el0) el0.remove(); return; }
+  let el = el0;
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "stokSerit"; el.className = "stok-serit"; el.setAttribute("role", "status");
+    const serit = $("#duyuruSerit");
+    if (serit) serit.after(el); else $("#appRoot").prepend(el);
+  }
+  const ad = (r) => r.durum === "kirmizi" ? `${esc(r.ad)} <b>bitti</b>` : `${esc(r.ad)} (≈ ${r.test_sayisi ?? "?"} test)`;
+  el.innerHTML = `<span class="pt-ikon" aria-hidden="true">📦</span><span class="pt-metin"><b>Stok uyarısı</b> — ${azalan.slice(0, 6).map(ad).join(" · ")}${azalan.length > 6 ? ` · +${azalan.length - 6}` : ""}</span>`
+    + `<button type="button" class="btn-ghost btn-sm" data-stok-git>Stok</button><button type="button" class="pt-x" data-stok-x aria-label="Kapat">×</button>`;
+  el.onclick = (e) => {
+    if (e.target.closest("[data-stok-x]")) { try { localStorage.setItem(stokSeritKey(), imza); } catch (x) { /* oturumluk */ } el.remove(); }
+    else if (e.target.closest("[data-stok-git]")) navigate("stok");
+  };
+}
+
+function renderStokPage() {
+  const yon = stokYonetebilir();
+  $("#mainView").innerHTML = `
+    <div class="page-head">
+      <h1>İHK Stok</h1>
+      <div class="sub">Depodaki (cihaz dışı) stok. Kalem İşleme alınınca adet × test başı mL düşülür, geri alınınca iade edilir.${yon ? "" : " Değişiklik: yönetici ve immün ekibi."}</div>
+      <div class="spacer"></div>
+      <button class="btn-ghost btn-sm" id="stokIhtiyacBtn" title="Son 90 günün tüketim hızıyla önümüzdeki 90 günün ihtiyacı">90 gün ihtiyacı (Excel)</button>
+      <button class="btn-ghost btn-sm" id="stokYenile">Yenile</button>
+    </div>
+    <div class="barrow">
+      <div class="tabs" id="stokTabs">
+        <button data-sf="takip" class="${stokFiltre === "takip" ? "on" : ""}">Takipte</button>
+        <button data-sf="tumu" class="${stokFiltre === "tumu" ? "on" : ""}">Tüm İHK</button>
+      </div>
+      <div class="grow"></div>
+      <div class="msearch">${SEARCH_ICON}<input id="stokAra" placeholder="Test ara…" value="${esc(stokArama)}" aria-label="Test ara"></div>
+    </div>
+    <div class="stok-liste" id="stokListe"><div class="dy-bos">Yükleniyor…</div></div>`;
+  $("#stokTabs").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-sf]"); if (!b) return;
+    stokFiltre = b.dataset.sf;
+    $$("#stokTabs button").forEach((x) => x.classList.toggle("on", x.dataset.sf === stokFiltre));
+    stokListeCiz();
+  });
+  $("#stokAra").addEventListener("input", (e) => { stokArama = e.target.value; stokListeCiz(); });
+  $("#stokYenile").addEventListener("click", async () => { await stokYukle(); stokListeCiz(); });
+  $("#stokIhtiyacBtn").addEventListener("click", stokIhtiyacExcel);
+  $("#stokListe").addEventListener("click", stokListeTik);
+  stokYukle().then(stokListeCiz);
+}
+const stokSiraDeger = (r, k) => {
+  if (k === "yuzde") return r.durum === "kapali" ? 3000 : r.durum === "girilmedi" ? 2000 : r.durum === "kirmizi" ? -1 : Number(r.yuzde ?? 1000);
+  if (k === "ad") return String(r.ad || "").toLocaleLowerCase("tr");
+  if (k === "skt") return r.skt || "9999";
+  if (k === "bitis_gun") return r.bitis_gun == null ? 1e9 : Number(r.bitis_gun);
+  const v = r[k]; return v == null ? -1e9 * stokSira.yon : Number(v);
+};
+function stokListeCiz() {
+  const el = $("#stokListe"); if (!el) return;
+  if (STOK === null) { el.innerHTML = `<div class="dy-bos">Stok takibi kurulu değil — stok_takip_sema.sql çalıştırıldı mı?</div>`; return; }
+  if (!STOK) return;
+  const q = stokArama.trim().toLocaleLowerCase("tr");
+  let l = STOK.filter((r) => (stokFiltre === "tumu" || r.takip) && (!q || String(r.ad).toLocaleLowerCase("tr").includes(q)));
+  const { k, yon } = stokSira;
+  l = l.slice().sort((a, b) => { const x = stokSiraDeger(a, k), y = stokSiraDeger(b, k); return (x < y ? -1 : x > y ? 1 : 0) * yon || String(a.ad).localeCompare(String(b.ad), "tr"); });
+  if (!l.length) {
+    el.innerHTML = `<div class="dy-bos">${stokFiltre === "takip" ? `Takipte test yok.${stokYonetebilir() ? " “Tüm İHK” sekmesinden bir teste “Stok ekle” ile başlayın." : ""}` : "Eşleşen test yok."}</div>`;
+    return;
+  }
+  const yonet = stokYonetebilir();
+  const bugun = new Date().toLocaleDateString("sv-SE");
+  const ay = new Date(Date.now() + 30 * 86400000).toLocaleDateString("sv-SE");
+  const th = (kk, l2, cls = "") => `<th class="${cls}${stokSira.k === kk ? " sirali" : ""}" data-ss="${kk}" tabindex="0">${l2}${stokSira.k === kk ? (stokSira.yon > 0 ? " ▲" : " ▼") : ""}</th>`;
+  el.innerHTML = `<table class="stok-tablo"><thead><tr>${th("ad", "Test")}${th("stok_ml", "Kalan mL", "sy")}${th("test_sayisi", "≈ Test", "sy")}${th("yuzde", "%", "sy")}${th("bitis_gun", "Tahmini bitiş", "sy")}${th("skt", "SKT")}<th></th></tr></thead><tbody>`
+    + l.map((r) => {
+      const veri = r.durum !== "kapali" && r.durum !== "girilmedi";
+      const sktCls = r.skt && r.skt < bugun ? " skt-gecti" : r.skt && r.skt <= ay ? " skt-yakin" : "";
+      return `<tr data-st="${r.test_id}" class="stk-${r.durum}">
+        <td class="stk-ad"><span class="stok-nokta ${r.durum}" aria-hidden="true"></span><b>${esc(r.ad)}</b>${r.durum !== "yesil" ? ` <span class="stk-rozet ${r.durum}">${STOK_DURUM_AD[r.durum]}</span>` : ""}
+          ${r.takip ? `<div class="stk-alt">test başı ${r.test_basi_ml != null ? `${mlFmt(r.test_basi_ml)} mL` : `<b class="stk-eksik">girilmedi — düşüm yapılmaz</b>`} · uyarı %${r.uyari_yuzde}</div>` : ""}</td>
+        <td class="sy">${veri ? mlFmt(r.stok_ml) : "—"}</td>
+        <td class="sy">${veri && r.test_sayisi != null ? `≈ ${r.test_sayisi.toLocaleString("tr-TR")}` : "—"}</td>
+        <td class="sy">${veri && r.yuzde != null ? `<span class="stk-bar"><i style="width:${Math.max(0, Math.min(100, Number(r.yuzde)))}%"></i></span> %${Math.round(Number(r.yuzde))}` : "—"}</td>
+        <td class="sy">${veri ? (r.bitis_gun != null ? `≈ ${r.bitis_gun.toLocaleString("tr-TR")} gün` : `<span class="stk-soluk" title="Son 30 günde tüketim yok">—</span>`) : "—"}</td>
+        <td class="${sktCls}">${r.skt ? esc(new Date(r.skt + "T00:00:00").toLocaleDateString("tr-TR")) : "—"}</td>
+        <td class="stk-islem">${yonet ? `<button type="button" class="btn-primary btn-sm" data-sa="ekle">Stok ekle</button>${veri ? `<button type="button" class="btn-ghost btn-sm" data-sa="duzelt">Düzelt</button>` : ""}<button type="button" class="btn-ghost btn-sm" data-sa="ayar">Ayar</button>` : ""}${r.takip ? `<button type="button" class="btn-ghost btn-sm" data-sa="gecmis">Geçmiş</button>` : ""}</td></tr>`;
+    }).join("") + `</tbody></table>`;
+}
+function stokListeTik(e) {
+  const h = e.target.closest("[data-ss]");
+  if (h) { stokSira = stokSira.k === h.dataset.ss ? { k: h.dataset.ss, yon: -stokSira.yon } : { k: h.dataset.ss, yon: 1 }; stokListeCiz(); return; }
+  const b = e.target.closest("[data-sa]"); if (!b) return;
+  const r = (STOK || []).find((x) => x.test_id === b.closest("[data-st]").dataset.st); if (!r) return;
+  ({ ekle: stokEkleFormu, duzelt: stokDuzeltFormu, ayar: stokAyarFormu, gecmis: stokGecmis })[b.dataset.sa](r);
+}
+const stokHata = (e, varsayilan) => (e && e.code === "42501" ? "Stok yönetme yetkiniz yok" : (e && e.message) || varsayilan);
+const mlKontrol = (v, sifirOlur = false) => (v === null || !Number.isFinite(v) || (sifirOlur ? v < 0 : v <= 0) ? "Geçerli bir mL girin (ör. 2,5)" : null);
+// Test başı mL: doğrudan ya da konsantre için lam başı hacim (µL) / dilüsyon.
+const testBasiHesap = (v) => {
+  const d = sayiOku(v.test_basi_ml);
+  if (d !== null) return d;
+  const hacim = sayiOku(v.hacim), dil = sayiOku(v.dilusyon);
+  return hacim !== null && dil !== null && dil > 0 ? Math.round((hacim / 1000 / dil) * 10000) / 10000 : null;
+};
+const TEST_BASI_ALANLAR = (r) => [
+  { ad: "test_basi_ml", etiket: "Test (lam) başı mL", deger: r.test_basi_ml != null ? String(r.test_basi_ml).replace(".", ",") : "", yer: "ör. 0,1", ipucu: "Hazır kullanımda lam başı mL. Konsantre ise boş bırakıp aşağıdaki iki alanı doldurun." },
+  { ad: "hacim", etiket: "Konsantre: lam başı hacim (µL)", yer: "ör. 100" },
+  { ad: "dilusyon", etiket: "Konsantre: dilüsyon (1:N için N)", yer: "ör. 50", ipucu: "Test başı mL = hacim µL ÷ 1000 ÷ N" },
+];
+async function stokEkleFormu(r) {
+  const basiYok = r.test_basi_ml == null;
+  const v = await formPenceresi({
+    baslik: `${r.ad} — stok ekle`,
+    aciklama: `Eklenen miktar kalan stoka eklenir; yüzde hesabının tabanı girişten sonraki toplam olur.${r.stok === "yok" ? " Test “Stokta yok” durumunda: kaydedince “Geldi” duyurusu yayınlanır." : ""}`,
+    alanlar: [
+      { ad: "ml", etiket: "Miktar (mL)", zorunlu: true, yer: "ör. 7" },
+      { ad: "skt", etiket: "Son kullanma tarihi", tip: "date" },
+      { ad: "notu", etiket: "Not", yer: "ör. lot no", uzunluk: 300 },
+      ...(basiYok ? TEST_BASI_ALANLAR(r) : []),
+    ],
+    onayMetni: "Ekle",
+    kontrol: (x) => mlKontrol(sayiOku(x.ml)) || (basiYok && (x.test_basi_ml || x.hacim || x.dilusyon) && !(testBasiHesap(x) > 0) ? "Test başı mL hesaplanamadı" : null),
+  });
+  if (!v) return;
+  try {
+    const tb = basiYok ? testBasiHesap(v) : null;
+    if (tb > 0) await Api.stokAyar(r.test_id, true, tb, r.uyari_yuzde);
+    const s = await Api.stokEkle(r.test_id, sayiOku(v.ml), v.skt || null, v.notu || null);
+    toast(`${r.ad}: ${mlFmt(sayiOku(v.ml))} mL eklendi — kalan ${mlFmt(s && s.stok_ml)} mL${s && s.geldi ? " · “Geldi” duyurusu yayınlandı" : ""}${!tb && basiYok ? " · test başı mL girilmedi, düşüm yapılmayacak" : ""}`);
+  } catch (e) { toast(stokHata(e, "Stok eklenemedi"), true); }
+  await stokYukle(); stokListeCiz();
+}
+async function stokDuzeltFormu(r) {
+  const v = await formPenceresi({
+    baslik: `${r.ad} — sayım düzeltmesi`,
+    aciklama: `Sistemdeki kalan: ${mlFmt(r.stok_ml)} mL. Elle sayılan miktarı girin; fark gerekçeyle kaydedilir.`,
+    alanlar: [
+      { ad: "ml", etiket: "Sayılan miktar (mL)", zorunlu: true, deger: r.stok_ml != null ? String(Number(r.stok_ml)).replace(".", ",") : "" },
+      { ad: "gerekce", etiket: "Gerekçe", zorunlu: true, tip: "textarea", yer: "ör. aylık sayım, döküldü, tekrar boyama…", uzunluk: 300 },
+    ],
+    onayMetni: "Kaydet",
+    kontrol: (x) => mlKontrol(sayiOku(x.ml), true),
+  });
+  if (!v) return;
+  try {
+    const s = await Api.stokDuzelt(r.test_id, sayiOku(v.ml), v.gerekce);
+    const fark = Number(s && s.fark) || 0;
+    toast(`${r.ad}: kalan ${mlFmt(s && s.stok_ml)} mL (fark ${fark > 0 ? "+" : ""}${mlFmt(fark)} mL)`);
+  } catch (e) { toast(stokHata(e, "Düzeltme kaydedilemedi"), true); }
+  await stokYukle(); stokListeCiz();
+}
+async function stokAyarFormu(r) {
+  const v = await formPenceresi({
+    baslik: `${r.ad} — stok ayarı`,
+    alanlar: [
+      { ad: "takip", etiket: "Stok takibi", tip: "select", deger: r.takip ? "1" : "0", secenekler: [["1", "Açık"], ["0", "Kapalı"]] },
+      ...TEST_BASI_ALANLAR(r),
+      { ad: "yuzde", etiket: "Uyarı eşiği (%)", deger: String(r.uyari_yuzde ?? 20), ipucu: "Kalan, son girişten sonraki toplamın bu yüzdesine inince immün ekibine uyarı" },
+    ],
+    onayMetni: "Kaydet",
+    kontrol: (x) => {
+      const y = sayiOku(x.yuzde);
+      if (!(Number.isInteger(y) && y >= 1 && y <= 90)) return "Uyarı eşiği 1–90 arasında tam sayı olmalı";
+      if ((x.test_basi_ml || x.hacim || x.dilusyon) && !(testBasiHesap(x) > 0)) return "Test başı mL hesaplanamadı";
+      return null;
+    },
+  });
+  if (!v) return;
+  try {
+    await Api.stokAyar(r.test_id, v.takip === "1", testBasiHesap(v), sayiOku(v.yuzde));
+    toast(`${r.ad}: stok ayarı kaydedildi`);
+  } catch (e) { toast(stokHata(e, "Ayar kaydedilemedi"), true); }
+  await stokYukle(); stokListeCiz();
+}
+const STOK_TUR = { giris: "Giriş", tuketim: "Tüketim", iade: "İade", duzeltme: "Düzeltme" };
+async function stokGecmis(r) {
+  const ov = document.createElement("div");
+  ov.className = "onay-ov";
+  ov.innerHTML = `<div class="onay-kutu stok-gecmis" role="dialog" aria-modal="true" aria-label="${esc(r.ad)} stok geçmişi"><h3>${esc(r.ad)} — stok hareketleri</h3><div class="sg-ic"><div class="dy-bos">Yükleniyor…</div></div><div class="onay-btns"><button type="button" class="btn-ghost" data-sg-x>Kapat</button></div></div>`;
+  const kapat = () => { document.removeEventListener("keydown", tus, true); ov.remove(); };
+  const tus = (e) => { if (e.key === "Escape") { e.preventDefault(); kapat(); } };
+  ov.addEventListener("click", (e) => { if (e.target === ov || e.target.closest("[data-sg-x]")) kapat(); });
+  document.addEventListener("keydown", tus, true);
+  document.body.appendChild(ov);
+  let l;
+  try { l = await Api.stokHareketleri(r.test_id, 200); } catch (e) { ov.querySelector(".sg-ic").innerHTML = `<div class="dy-bos">Geçmiş okunamadı.</div>`; return; }
+  ov.querySelector(".sg-ic").innerHTML = l.length ? `<table class="stok-tablo sg-tablo"><thead><tr><th>Zaman</th><th>Tür</th><th class="sy">mL</th><th class="sy">Kalan</th><th>Kim / not</th></tr></thead><tbody>${l.map((h) => `<tr>
+      <td>${esc(formatDateFull(h.created_at))}</td><td>${STOK_TUR[h.tur] || esc(h.tur)}${h.adet > 1 ? ` ×${h.adet}` : ""}</td>
+      <td class="sy ${Number(h.ml) < 0 ? "stk-eksi" : "stk-arti"}">${Number(h.ml) > 0 ? "+" : ""}${mlFmt(h.ml)}${Number(h.eksik_ml) > 0 ? `<div class="stk-eksik" title="Stok yetmediği için düşülemeyen tüketim">eksik ${mlFmt(h.eksik_ml)}</div>` : ""}</td>
+      <td class="sy">${mlFmt(h.kalan_ml)}</td>
+      <td>${esc(h.yapan_adi || "")}${h.notu ? `<div class="stk-alt">${esc(h.notu)}</div>` : ""}${h.skt ? `<div class="stk-alt">SKT ${esc(new Date(h.skt + "T00:00:00").toLocaleDateString("tr-TR"))}</div>` : ""}</td></tr>`).join("")}</tbody></table>` : `<div class="dy-bos">Hareket yok.</div>`;
+}
+async function stokIhtiyacExcel() {
+  let l;
+  try { l = await Api.stokIhtiyac90(); } catch (e) { toast(stokHata(e, "İhtiyaç hesaplanamadı"), true); return; }
+  const n = (v) => (v == null ? "" : Number(v));
+  exportToExcel(l, [
+    { label: "Test", value: (r) => r.ad },
+    { label: "Test başı mL", value: (r) => n(r.test_basi_ml) },
+    { label: "Son 90 gün tüketim (mL)", value: (r) => n(r.son90_ml) },
+    { label: "Son 90 gün test", value: (r) => n(r.son90_test) },
+    { label: "Önümüzdeki 90 gün ihtiyaç (mL)", value: (r) => n(r.ihtiyac90_ml) },
+    { label: "Kalan (mL)", value: (r) => n(r.kalan_ml) },
+    { label: "Eksik (mL)", value: (r) => n(r.eksik_ml) },
+    { label: "Eksik (test)", value: (r) => n(r.eksik_test) },
+    { label: "SKT", value: (r) => r.skt || "" },
+  ], "stok_ihtiyac_90gun");
+}
+// İstatistikler: aylık stok tüketimi (mL ve test) + 90 gün ihtiyacı.
+async function istStokBlokYukle(bas, bit, seq) {
+  if (typeof Api.stokAylik !== "function") return;
+  let l = null;
+  try { l = await Api.stokAylik(bas, bit); } catch (e) { l = null; }
+  const el = $("#istStokBlok");
+  if (!l || !el || seq !== istSeq) return;
+  const aylar = [...new Set(l.map((r) => r.ay))];
+  const toplam = (a, k) => l.filter((r) => r.ay === a).reduce((s2, r) => s2 + Number(r[k] || 0), 0);
+  el.innerHTML = `<div class="ist-blok-bas"><div class="m-label">İHK stok tüketimi</div><div class="grow"></div>
+      <button type="button" class="btn-ghost btn-sm" id="istStokExcel" ${l.length ? "" : "disabled"}>Aylık (Excel)</button>
+      <button type="button" class="btn-ghost btn-sm" id="istStokIhtiyac">90 gün ihtiyacı (Excel)</button></div>
+    <div class="ist-alt">Net tüketim (İşleme alınan − geri alınan), stok takibindeki testler.</div>
+    ${l.length ? `<table class="stok-tablo ist-stok"><thead><tr><th>Ay</th><th>Test</th><th class="sy">mL</th><th class="sy">Test (lam)</th></tr></thead><tbody>${aylar.map((a) => l.filter((r) => r.ay === a).map((r, i) => `<tr>${i === 0 ? `<td rowspan="${l.filter((x) => x.ay === a).length + 1}">${esc(a)}</td>` : ""}<td>${esc(r.ad)}</td><td class="sy">${mlFmt(r.ml)}</td><td class="sy">${istN(r.test)}</td></tr>`).join("") + `<tr class="ist-stok-top"><td>Toplam</td><td class="sy">${mlFmt(toplam(a, "ml"))}</td><td class="sy">${istN(toplam(a, "test"))}</td></tr>`).join("")}</tbody></table>` : `<div class="dy-bos">Bu aralıkta stok tüketimi yok.</div>`}`;
+  el.classList.remove("hidden");
+  $("#istStokExcel").onclick = () => exportToExcel(l, [
+    { label: "Ay", value: (r) => r.ay }, { label: "Test", value: (r) => r.ad },
+    { label: "mL", value: (r) => Number(r.ml) }, { label: "Test (lam)", value: (r) => Number(r.test) },
+  ], "stok_aylik_tuketim");
+  $("#istStokIhtiyac").onclick = stokIhtiyacExcel;
 }
 
 // ---------------- Bildirim teşviki ----------------

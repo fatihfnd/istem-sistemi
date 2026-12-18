@@ -34,6 +34,8 @@
 //                         bildirim_kayit_sema.sql: istemin son açık kalemi tamamlandı → isteyen
 //                         ve adına istenen uzman (tamamlayan hariç, ayarı açık olanlar)
 //  {"yedek_hata": [id...]} yedek_bekci() → yöneticiler
+//  {"stok_azaldi": test_id, "duyuru_id": "..."}
+//                         stok_takip_sema.sql: stok eşiğin altına indi → yalnız immün ekibi
 //
 // Her cihaza gönderimin sonucu push_gonderim_kayitlari'na yazılır (30 gün; tablo
 // yoksa sessizce atlanır).
@@ -517,6 +519,25 @@ async function tamamlandiBildir(db: Db, istemId: string, yapan: string | null) {
   return await topluGonder(db, vapid, abonelikler.map((ab: Abonelik) => ({ ab, acil: false, yuk })), "tamamlandi");
 }
 
+// Stok azalıyor (stok_takip_sema.sql): yalnız aktif immün ekibi üyeleri.
+async function stokAzaldiBildir(db: Db, testId: string) {
+  const bos = { gonderilen: 0, silinen: 0, hatalar: [] as string[], detaylar: [] as Sonuc[] };
+  const { data: t, error: e1 } = await db.from("test_katalog").select("id,ad,stok_ml,test_basi_ml").eq("id", testId).maybeSingle();
+  if (e1) throw new Error(`test okunamadı: ${e1.message}`);
+  if (!t) return bos;
+  const { data: ekip } = await db.from("kullanicilar").select("id").eq("ekip", "immun").eq("aktif", true);
+  const ids = (ekip ?? []).map((u: { id: string }) => u.id);
+  if (!ids.length) return bos;
+  const { data: abonelikler, error: e2 } = await db.from("push_abonelikleri").select("id,kullanici_id,endpoint,keys").in("kullanici_id", ids);
+  if (e2) throw new Error(`abonelikler okunamadı: ${e2.message}`);
+  if (!abonelikler?.length) return bos;
+  const vapid = await anahtarlariOku(db);
+  if (!vapid) throw new Error("VAPID anahtarı yok");
+  const n = t.test_basi_ml ? Math.floor(Number(t.stok_ml) / Number(t.test_basi_ml)) : null;
+  const yuk = { title: `${t.ad} stoku azalıyor`, body: `${n === null ? "" : `≈ ${n} test kaldı · `}${Number(t.stok_ml).toLocaleString("tr-TR")} mL — Stok sayfası`, tag: `stok-${t.id}`, url: "./" };
+  return await topluGonder(db, vapid, abonelikler.map((ab: Abonelik) => ({ ab, acil: false, yuk })), "stok_azaldi");
+}
+
 // JWT'nin "role" iddiası — imzayı ağ geçidi ("Verify JWT") zaten doğruladı.
 function jwtRol(token: string): string | null {
   try { return JSON.parse(new TextDecoder().decode(b64uDecode(token.split(".")[1]))).role ?? null; } catch { return null; }
@@ -565,6 +586,15 @@ Deno.serve(async (req: Request) => {
         ab, acil: false, yuk: { title: "Deneme bildirimi", body: "Bildirimler bu cihazda çalışıyor.", tag: "istem-deneme", url: "./" },
       })), "test");
       return json({ ok: r.gonderilen > 0, ...r });
+    }
+
+    // ---- stok azalıyor (stok_takip_sema.sql) — duyuru_id de taşır, ondan önce ----
+    if (govde.stok_azaldi) {
+      if (!servisMi) return json({ ok: false, hata: "yetkisiz" }, 403);
+      const r = await stokAzaldiBildir(db, String(govde.stok_azaldi));
+      console.log(`[push-gonder] stok_azaldi ${govde.stok_azaldi} gonderilen=${r.gonderilen} silinen=${r.silinen} hata=${r.hatalar.length}`);
+      if (r.hatalar.length) console.error("[push-gonder] stok_azaldi", govde.stok_azaldi, r.hatalar);
+      return json({ ok: true, ...r });
     }
 
     // ---- trigger: duyuru (kritik açıldı / çözüldü) ----

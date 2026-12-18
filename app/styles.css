@@ -1752,3 +1752,39 @@ tr.hiz-daha td{text-align:center;padding:10px;background:var(--bg-2, transparent
 .push-ozet.yok{color:var(--ink-3);opacity:.8}
 .push-hata{color:var(--kritik-i)}
 .push-kapandi{border-color:var(--kritik-i)}
+
+/* ---- İHK stok (stok_takip_sema.sql) ---- */
+.stok-nokta{display:inline-block;width:8px;height:8px;border-radius:50%;margin:0 6px 1px 0;vertical-align:middle;flex:none;background:var(--ink-4, #aaa)}
+.stok-nokta.yesil{background:var(--green-i)}
+.stok-nokta.sari{background:var(--amber-i)}
+.stok-nokta.kirmizi{background:var(--kritik-i)}
+.stok-nokta.girilmedi{background:transparent;border:1.5px dashed var(--ink-3)}
+.stok-nokta.kapali{background:transparent;border:1.5px solid var(--line)}
+.anti .stok-nokta{margin:0 0 1px 5px}
+.stok-liste{overflow-x:auto}
+.stok-tablo{width:100%;border-collapse:collapse;font-size:13px;background:var(--card);border:1px solid var(--line-2);border-radius:10px}
+.stok-tablo th{text-align:left;font-size:10.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--ink-3);padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+.stok-tablo th[data-ss]{cursor:pointer;user-select:none}
+.stok-tablo th.sirali{color:var(--ink)}
+.stok-tablo td{padding:8px 10px;border-bottom:1px solid var(--line-2);vertical-align:top}
+.stok-tablo .sy{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.stk-kapali td, .stk-girilmedi td{color:var(--ink-3)}
+.stk-alt{font-size:11px;color:var(--ink-3);margin-top:2px}
+.stk-eksik{color:var(--kritik-i);font-size:11px}
+.stk-rozet{display:inline-block;padding:0 6px;border-radius:5px;font-size:10px;font-weight:700;line-height:16px;border:1px solid currentColor;vertical-align:1px}
+.stk-rozet.sari{color:var(--amber-i)} .stk-rozet.kirmizi{color:var(--kritik-i)} .stk-rozet.girilmedi, .stk-rozet.kapali{color:var(--ink-3)}
+.stk-bar{display:inline-block;width:46px;height:6px;border-radius:3px;background:var(--line-2);vertical-align:middle;margin-right:4px;overflow:hidden}
+.stk-bar i{display:block;height:100%;background:var(--green-i)}
+.stk-sari .stk-bar i{background:var(--amber-i)} .stk-kirmizi .stk-bar i{background:var(--kritik-i)}
+.stk-islem{white-space:nowrap;text-align:right}
+.stk-islem .btn-sm{margin-left:4px}
+.stk-eksi{color:var(--kritik-i)} .stk-arti{color:var(--green-i)}
+.stk-soluk{color:var(--ink-3)}
+.skt-yakin{color:var(--amber-i);font-weight:600} .skt-gecti{color:var(--kritik-i);font-weight:700}
+.stok-gecmis{max-width:760px;width:calc(100vw - 32px)}
+.stok-gecmis .sg-ic{max-height:60vh;overflow:auto;margin:8px 0}
+.stok-serit{display:flex;align-items:center;gap:10px;padding:8px 14px;border:1px solid var(--amber-i);border-radius:10px;background:var(--card);margin:8px 16px 0;font-size:13px}
+.stok-serit .pt-metin{flex:1}
+.ist-stok td[rowspan]{font-weight:600;vertical-align:top}
+.ist-stok-top td{font-weight:700;border-bottom:1px solid var(--line)}
+@media (max-width:700px){.stk-islem{white-space:normal}.stk-islem .btn-sm{margin:2px 0 2px 4px}}

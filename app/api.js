@@ -2033,6 +2033,45 @@
       if (error) { if (((e) => e && (e.code === "PGRST205" || e.code === "42P01" || e.code === "PGRST202" || e.code === "42883" || /could not find|does not exist/i.test(String(e.message || ""))))(error)) return null; throw error; }
       return new Map((data || []).map((x) => [x.kullanici_id, x]));
     },
+    // ---- İHK stok takibi (stok_takip_sema.sql). Fonksiyon yoksa null. ----
+    async stokOzet() {
+      const { data, error } = await client.rpc("stok_ozet");
+      if (error) { if (fonksiyonYok(error)) return null; throw error; }
+      return data || [];
+    },
+    async stokEkle(testId, ml, skt, notu) {
+      const { data, error } = await client.rpc("stok_ekle", { p_test: testId, p_ml: ml, p_skt: skt || null, p_not: notu || null });
+      if (error) throw error;
+      return data;
+    },
+    async stokDuzelt(testId, sayimMl, gerekce) {
+      const { data, error } = await client.rpc("stok_duzelt", { p_test: testId, p_sayim_ml: sayimMl, p_gerekce: gerekce });
+      if (error) throw error;
+      return data;
+    },
+    async stokAyar(testId, takip, testBasiMl, uyariYuzde) {
+      const { data, error } = await client.rpc("stok_ayar", { p_test: testId, p_takip: takip, p_test_basi_ml: testBasiMl, p_uyari_yuzde: uyariYuzde });
+      if (error) throw error;
+      return data;
+    },
+    async stokHareketleri(testId, n = 100) {
+      const KOL = "id,created_at,tur,ml,eksik_ml,kalan_ml,adet,kalem_id,yapan_id,skt,notu";
+      const oku = (k) => client.from("stok_hareketleri").select(k).eq("test_id", testId).order("created_at", { ascending: false }).limit(n);
+      let { data, error } = await oku(KOL + ",yapan:kullanicilar(ad_soyad)");
+      if (error) ({ data, error } = await oku(KOL)); // ilişki okunamazsa adsız
+      if (error) throw error;
+      return (data || []).map((h) => ({ ...h, yapan_adi: h.yapan ? h.yapan.ad_soyad : null }));
+    },
+    async stokAylik(bas, bit) {
+      const { data, error } = await client.rpc("stok_aylik", { p_bas: bas, p_bit: bit });
+      if (error) { if (fonksiyonYok(error)) return null; throw error; }
+      return data || [];
+    },
+    async stokIhtiyac90() {
+      const { data, error } = await client.rpc("stok_ihtiyac_90");
+      if (error) throw error;
+      return data || [];
+    },
     // Kendi durumum: {cihaz, son_suresi_dolan} — yoksa null.
     async benimPushDurumum() {
       const { data, error } = await client.rpc("benim_push_durumum");
